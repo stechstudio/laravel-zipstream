@@ -30,5 +30,21 @@ return [
     ],
 
     // https://docs.aws.amazon.com/sdk-for-php/v3/developer-guide/guide_credentials_anonymous.html
-    'aws_anonymous_client' => env('AWS_ANONYMOUS', false)
+    'aws_anonymous_client' => env('AWS_ANONYMOUS', false),
+
+    // Hand a download off to a zipstream server, freeing the PHP worker. See ->handoff().
+    'handoff' => [
+        'enabled'       => env('ZIPSTREAM_HANDOFF_ENABLED', true),
+        'driver'        => env('ZIPSTREAM_HANDOFF_DRIVER', 'local'),
+        'key'           => env('ZIPSTREAM_HANDOFF_KEY', env('APP_NAME')),
+        'secret'        => env('ZIPSTREAM_HANDOFF_SECRET'),
+        'timeout'       => 2,           // seconds to connect before falling back
+        'reply_timeout' => 30,          // seconds to wait for the reply, which may include size lookups
+        'url_lifetime'  => 6 * 3600,    // presigned URL lifetime, seconds
+        'callback_url'  => env('ZIPSTREAM_HANDOFF_CALLBACK_URL'), // default: the package route
+        'local'         => [
+            'socket'        => env('ZIPSTREAM_HANDOFF_SOCKET', '/run/zipstream/zipstream.sock'),
+            'internal_path' => '/_zipstream',
+        ],
+    ],
 ];

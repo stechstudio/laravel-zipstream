@@ -2,6 +2,7 @@
 
 namespace STS\ZipStream\Models;
 
+use STS\ZipStream\Contracts\HandoffSource;
 use GuzzleHttp\Psr7\Utils;
 use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Support\Str;
@@ -9,7 +10,7 @@ use League\Flysystem\Local\LocalFilesystemAdapter;
 use Psr\Http\Message\StreamInterface;
 use STS\ZipStream\OutputStream;
 
-class LocalFile extends File
+class LocalFile extends File implements HandoffSource
 {
     public static function supports(string $source): bool
     {
@@ -50,5 +51,10 @@ class LocalFile extends File
     public function canPredictZipDataSize(): bool
     {
         return true;
+    }
+
+    public function toHandoffSource(): array
+    {
+        return ['path' => $this->getSource()];
     }
 }

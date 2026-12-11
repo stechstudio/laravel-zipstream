@@ -9,9 +9,10 @@ use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
 use Psr\Http\Message\StreamInterface;
+use STS\ZipStream\Contracts\HandoffSource;
 use STS\ZipStream\OutputStream;
 
-class S3File extends File
+class S3File extends File implements HandoffSource
 {
     protected string $region;
 
@@ -85,5 +86,20 @@ class S3File extends File
     public function canPredictZipDataSize(): bool
     {
         return true;
+    }
+
+    public function toHandoffSource(): array
+    {
+        [$bucket, $key] = explode('/', Str::after($this->getSource(), 's3://'), 2);
+        $client = $this->getS3Client();
+
+        if ($client->getCredentials()->wait()->getAccessKeyId() === '') {
+            return ['url' => $client->getObjectUrl($bucket, $key)];
+        }
+
+        $command = $client->getCommand('GetObject', ['Bucket' => $bucket, 'Key' => $key]);
+        $lifetime = (int) config('zipstream.handoff.url_lifetime');
+
+        return ['url' => (string) $client->createPresignedRequest($command, "+{$lifetime} seconds")->getUri()];
     }
 }

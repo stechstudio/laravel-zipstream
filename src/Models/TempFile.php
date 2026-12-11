@@ -2,13 +2,14 @@
 
 namespace STS\ZipStream\Models;
 
+use STS\ZipStream\Contracts\HandoffSource;
 use GuzzleHttp\Psr7\Utils;
 use STS\ZipStream\OutputStream;
 use Psr\Http\Message\StreamInterface;
 use STS\ZipStream\Exceptions\FilenameMissingException;
 use STS\ZipStream\Exceptions\NotWritableException;
 
-class TempFile extends File
+class TempFile extends File implements HandoffSource
 {
     protected function getDefaultZipPath(): string
     {
@@ -35,5 +36,10 @@ class TempFile extends File
     public function canPredictZipDataSize(): bool
     {
         return true;
+    }
+
+    public function toHandoffSource(): array
+    {
+        return ['data' => $this->getSource()];
     }
 }

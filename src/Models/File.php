@@ -143,6 +143,11 @@ abstract class File implements FileContract
         return $this->filesize;
     }
 
+    public function hasKnownFilesize(): bool
+    {
+        return isset($this->filesize);
+    }
+
     public function setFilesize(int $filesize): self
     {
         $this->filesize = $filesize;
