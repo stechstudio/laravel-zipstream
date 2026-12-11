@@ -325,6 +325,62 @@ public function boot()
 
 Your custom type will be checked before the built-in types, so you can even override default behavior by matching the same source patterns.
 
+## Hand off downloads to zipstream-server
+
+A big zip can keep a PHP worker busy for minutes. Call `handoff()` and the package sends the file list to [zipstream-server](https://github.com/stechstudio/zipstream-server), a small Go server on the same box. nginx then streams the zip from that server, and the PHP worker is free in milliseconds. The server reads S3, URL and local files directly, using about a third of the CPU and under 1 MB of memory per download.
+
+```php
+return Zip::create('photos.zip', $files)
+    ->setMeta(['order_id' => $order->id])
+    ->handoff();
+```
+
+The zip holds the same files, names and comments as one PHP would build. If the server is down, the package logs a warning and streams the zip with PHP as before.
+
+### Set it up
+
+1. Install zipstream-server and add its nginx block to your site. Follow the steps in its [README](https://github.com/stechstudio/zipstream-server#install).
+2. Add the app's key and secret to `.env`. They must match the app's entry in the server's `config.json`:
+
+    ```env
+    ZIPSTREAM_HANDOFF_KEY=my-app
+    ZIPSTREAM_HANDOFF_SECRET=a-long-random-string
+    ```
+
+3. Check the whole path, from PHP to the server through nginx:
+
+    ```bash
+    php artisan zipstream:handoff-check
+    ```
+
+The `handoff` section of `config/zipstream.php` holds the rest: the socket path, timeouts, and how long presigned S3 URLs last. Set `ZIPSTREAM_HANDOFF_ENABLED=false` to stream every zip with PHP. Set `ZIPSTREAM_HANDOFF_CALLBACK_URL` when the server can't reach the app at its public URL, for example behind a load balancer.
+
+### What can't be handed off
+
+`handoff()` throws a `HandoffNotSupportedException` that lists every problem, when the zip uses any of these:
+
+- `saveTo()`, `saveToDisk()`, `cache()` or `cacheToDisk()`
+- a `then()` callback
+- deflate compression, in config or on a file
+- a custom file type that doesn't implement `STS\ZipStream\Contracts\HandoffSource`
+- more than 1 MB of raw data from `addRaw()`
+
+A custom file type opts in by returning its source from `toHandoffSource()`: one of `['url' => ...]`, `['path' => ...]` or `['data' => ...]`.
+
+### Events
+
+A handed-off zip fires two events instead of `ZipStreaming` and `ZipStreamed`:
+
+- `ZipHandedOff($builder, $id, $size)` when the server accepts the zip.
+- `ZipHandoffComplete($builder, $id, $status, $bytes, $error)` when the download ends. `$status` is `completed`, `failed` or `cancelled`, when the customer disconnects.
+
+In `ZipHandoffComplete`, the Builder is rebuilt from a snapshot in your cache. Its name, meta, fingerprint and file list match the original, but its files can't be read again.
+
+### Limits
+
+- A presigned S3 URL stops working when the credentials that signed it expire. EC2 instance-role credentials can expire in under an hour, so a very long download can fail partway.
+- The server needs a size for every file. If a URL gives no length, the zip streams with PHP.
+
 ## Filename sanitization
 
 By default, this package will try to translate any non-ascii character in filename or folder's name to ascii. For example, if your filename is `中文_にほんご_Ч_Ɯ_☺_someascii.txt`. It will become `__C___someascii.txt` using Laravel's `Str::ascii($path)`.
