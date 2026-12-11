@@ -35,6 +35,13 @@ class LocalDriver implements HandoffDriver
         return new Ticket($reply['id'], $reply['size'], $reply['sizes']);
     }
 
+    public function health(): array
+    {
+        $response = $this->http->request('GET', 'http://localhost/health', $this->options());
+
+        return (array) json_decode((string) $response->getBody(), true);
+    }
+
     public function respond(Ticket $ticket, Builder $zip): StreamedResponse
     {
         return new StreamedResponse(fn () => null, 200, [

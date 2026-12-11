@@ -17,6 +17,13 @@ interface HandoffDriver
     public function create(string $body, array $headers): Ticket;
 
     /**
+     * The server's GET /health reply: ['versions' => int[], 'build' => string].
+     *
+     * @throws \GuzzleHttp\Exception\GuzzleException when the server can't be reached
+     */
+    public function health(): array;
+
+    /**
      * The response that passes the download to the server.
      */
     public function respond(Ticket $ticket, Builder $zip): StreamedResponse;
