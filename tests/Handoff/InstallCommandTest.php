@@ -372,4 +372,15 @@ class InstallCommandTest extends TestCase
             ->expectsOutputToContain('zipstream-server 1.0.0 is installed, but not running.')
             ->assertExitCode(0);
     }
+
+    public function test_setup_steps_keep_their_indentation()
+    {
+        $this->release('the binary');
+
+        \Illuminate\Support\Facades\Artisan::call('zipstream:install');
+        $output = \Illuminate\Support\Facades\Artisan::output();
+
+        $this->assertStringContainsString("\n    php artisan zipstream:serve\n", $output);
+        $this->assertStringContainsString("\n        internal;\n", $output);
+    }
 }
