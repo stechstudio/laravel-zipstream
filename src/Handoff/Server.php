@@ -207,7 +207,7 @@ class Server
     }
 
     /** Seconds since the epoch from Go's RFC3339Nano format, which PHP can't parse past microseconds. */
-    protected function parseTime(string $value): ?float
+    public function parseTime(string $value): ?float
     {
         if (!preg_match('/^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)$/', $value, $m)) {
             return null;
@@ -220,6 +220,10 @@ class Server
     /** Replace this process with $binary. Only returns by throwing. */
     public function exec(string $binary, array $args): void
     {
+        if (!function_exists('pcntl_exec')) {
+            throw new RuntimeException("zipstream:serve needs PHP's pcntl extension, which the CLI here doesn't have.");
+        }
+
         pcntl_exec($binary, $args);
 
         throw new RuntimeException("Couldn't start {$binary}: ".pcntl_strerror(pcntl_get_last_error()));

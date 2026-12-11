@@ -47,6 +47,13 @@ class FakeServer extends Server
         return $this->reloadResult;
     }
 
+    public ?array $execd = null;
+
+    public function exec(string $binary, array $args): void
+    {
+        $this->execd = [$binary, $args];
+    }
+
     protected function sleep(int $ms): void
     {
         $this->slept += $ms;
