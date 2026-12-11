@@ -13,7 +13,7 @@ class ZipStreamServiceProvider extends PackageServiceProvider
 {
     public function configurePackage(Package $package): void
     {
-        $package->name('zipstream')->hasConfigFile();
+        $package->name('zipstream')->hasConfigFile()->hasRoute('handoff');
 
         $this->app->singleton(Factory::class);
 

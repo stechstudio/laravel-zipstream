@@ -38,4 +38,40 @@ class Snapshot
 
         Cache::put(self::key($id), $snapshot, (int) config('zipstream.handoff.url_lifetime') + 3600);
     }
+
+    /**
+     * Take the snapshot out of the cache and rebuild a read-only Builder from it.
+     * Every size comes from the snapshot, so nothing here touches S3, disks or URLs.
+     */
+    public static function pull(string $id): ?Builder
+    {
+        $snapshot = Cache::pull(self::key($id));
+
+        if (!is_array($snapshot)) {
+            return null;
+        }
+
+        $zip = (new Builder())
+            ->setName($snapshot['name'])
+            ->setComment($snapshot['comment'])
+            ->setMeta($snapshot['meta']);
+
+        foreach ($snapshot['directories'] as $directory) {
+            $zip->addDirectory($directory);
+        }
+
+        foreach ($snapshot['files'] as $entry) {
+            $file = (new $entry['class']($entry['source'], $entry['zipPath']))
+                ->setFilesize($entry['size'])
+                ->setComment($entry['comment']);
+
+            foreach ($entry['options'] as $name => $value) {
+                $file->setOption($name, $value);
+            }
+
+            $zip->add($file);
+        }
+
+        return $zip;
+    }
 }
