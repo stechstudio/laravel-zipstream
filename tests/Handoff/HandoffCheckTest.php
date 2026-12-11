@@ -9,6 +9,7 @@ use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
+use Illuminate\Filesystem\Filesystem;
 use Orchestra\Testbench\TestCase;
 use STS\ZipStream\ZipStreamServiceProvider;
 
@@ -38,6 +39,38 @@ class HandoffCheckTest extends TestCase
         $stack = HandlerStack::create($this->mock);
         $stack->push(Middleware::history($this->history));
         $this->app->instance('zipstream.handoff.http', new Client(['handler' => $stack]));
+    }
+
+    protected ?string $tmp = null;
+
+    protected function tearDown(): void
+    {
+        if ($this->tmp) {
+            (new Filesystem())->deleteDirectory($this->tmp);
+        }
+
+        parent::tearDown();
+    }
+
+    /** A short /tmp folder (not the per-user temp dir, which others can't enter) as the server's path. */
+    protected function serverPath(): string
+    {
+        $this->tmp = realpath('/tmp').'/zs-check-'.bin2hex(random_bytes(4));
+        mkdir($this->tmp.'/zipstream/bin', 0755, true);
+        chmod($this->tmp, 0755);
+        config(['zipstream.handoff.local.path' => $this->tmp.'/zipstream']);
+
+        return $this->tmp.'/zipstream';
+    }
+
+    /** A file standing in for the socket, with the given mode. */
+    protected function socketFile(string $path, int $mode = 0660): string
+    {
+        touch($path);
+        chmod($path, $mode);
+        config(['zipstream.handoff.local.socket' => $path]);
+
+        return $path;
     }
 
     protected function healthy(): Response
@@ -107,5 +140,93 @@ class HandoffCheckTest extends TestCase
             ->assertExitCode(1);
 
         $this->assertCount(0, $this->history);
+    }
+
+    public function test_command_reports_versions()
+    {
+        $path = $this->serverPath();
+        symlink('zipstream-local-1.0.0', $path.'/bin/current');
+        config(['zipstream.handoff.local.version' => '1.0.0']);
+        $this->mock->append($this->healthy(), new Response(200, ['X-Zipstream-Server' => 'v0.1.0'], 'PK'));
+
+        $this->artisan('zipstream:handoff-check')
+            ->expectsOutputToContain('Version: installed 1.0.0, and this app wants 1.0.0.')
+            ->assertExitCode(0);
+    }
+
+    public function test_command_warns_when_versions_differ()
+    {
+        $path = $this->serverPath();
+        symlink('zipstream-local-1.0.0', $path.'/bin/current');
+        config(['zipstream.handoff.local.version' => '1.1.0']);
+        $this->mock->append($this->healthy(), new Response(200, ['X-Zipstream-Server' => 'v0.1.0'], 'PK'));
+
+        $this->artisan('zipstream:handoff-check')
+            ->expectsOutputToContain('installed 1.0.0, but this app wants 1.1.0. Run php artisan zipstream:install.')
+            ->assertExitCode(0);
+    }
+
+    public function test_command_warns_when_nothing_is_installed()
+    {
+        $this->serverPath();
+        $this->mock->append($this->healthy(), new Response(200, ['X-Zipstream-Server' => 'v0.1.0'], 'PK'));
+
+        $this->artisan('zipstream:handoff-check')
+            ->expectsOutputToContain('not installed. Run php artisan zipstream:install.')
+            ->assertExitCode(0);
+    }
+
+    public function test_command_says_the_daemon_is_not_running()
+    {
+        $this->serverPath();
+        $this->mock->append(new ConnectException('No such file', new Request('GET', '/health')));
+
+        $this->artisan('zipstream:handoff-check')
+            ->expectsOutputToContain("The server isn't running")
+            ->expectsOutputToContain('php artisan zipstream:serve')
+            ->assertExitCode(1);
+    }
+
+    public function test_bad_gateway_describes_the_socket()
+    {
+        $socket = $this->socketFile($this->serverPath().'/server.sock');
+        $this->mock->append($this->healthy(), new Response(502));
+        $owner = function_exists('posix_getpwuid') ? posix_getpwuid(fileowner($socket))['name'] : (string) fileowner($socket);
+        $group = function_exists('posix_getgrgid') ? posix_getgrgid(filegroup($socket))['name'] : (string) filegroup($socket);
+
+        $this->artisan('zipstream:handoff-check')
+            ->expectsOutputToContain("nginx couldn't open the socket")
+            ->expectsOutputToContain("owner {$owner}, group {$group}, mode 0660")
+            ->expectsOutputToContain('Check which user nginx runs as')
+            ->doesntExpectOutputToContain('enter')
+            ->assertExitCode(1);
+    }
+
+    public function test_php_fallback_describes_the_socket()
+    {
+        $this->socketFile($this->serverPath().'/server.sock', 0600);
+        $this->mock->append($this->healthy(), new Response(200, [], 'PK'));
+
+        $this->artisan('zipstream:handoff-check')
+            ->expectsOutputToContain('streamed from PHP')
+            ->expectsOutputToContain('mode 0600')
+            ->expectsOutputToContain('Check which user nginx runs as')
+            ->assertExitCode(1);
+    }
+
+    public function test_bad_gateway_names_a_folder_nginx_cannot_enter()
+    {
+        $path = $this->serverPath();
+        mkdir($path.'/locked', 0700);
+        chmod($path.'/locked', 0700);
+        $this->socketFile($path.'/locked/server.sock');
+        $this->mock->append($this->healthy(), new Response(502));
+
+        $owner = function_exists('posix_getpwuid') ? posix_getpwuid(fileowner($path))['name'] : (string) fileowner($path);
+        $group = function_exists('posix_getgrgid') ? posix_getgrgid(filegroup($path))['name'] : (string) filegroup($path);
+
+        $this->artisan('zipstream:handoff-check')
+            ->expectsOutputToContain("nginx also has to enter {$path}/locked, which has owner {$owner}, group {$group}, mode 0700.")
+            ->assertExitCode(1);
     }
 }
