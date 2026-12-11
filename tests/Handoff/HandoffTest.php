@@ -245,6 +245,16 @@ class HandoffTest extends TestCase
         $this->assertCount(0, $this->handler->reported);
     }
 
+    public function test_source_path_not_utf8_streams_with_php()
+    {
+        $zip = (new Builder())->add(new \STS\ZipStream\Models\LocalFile("/tmp/caf\xe9.txt", 'cafe.txt'))->handoff();
+
+        $this->assertStreamsWithPhp($zip->response());
+
+        $this->assertCount(0, $this->history);
+        Log::shouldHaveReceived('warning')->once();
+    }
+
     public function test_each_source_is_resolved_once()
     {
         $this->mock->append($this->created());

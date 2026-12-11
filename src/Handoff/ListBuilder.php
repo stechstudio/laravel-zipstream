@@ -65,14 +65,18 @@ class ListBuilder
      */
     public static function unsendable(array $list): ?string
     {
-        $names = [...array_column($list['files'], 'name'), ...$list['directories']];
-        $texts = [$list['name'], $list['comment'], ...$names, ...array_column($list['files'], 'comment')];
-
-        foreach ($texts as $text) {
-            if (!mb_check_encoding((string) $text, 'UTF-8')) {
-                return 'a name or comment is not valid UTF-8: '.mb_scrub((string) $text, 'UTF-8');
+        $invalid = null;
+        array_walk_recursive($list, function ($value) use (&$invalid) {
+            if (is_string($value) && !mb_check_encoding($value, 'UTF-8')) {
+                $invalid ??= mb_scrub($value, 'UTF-8');
             }
+        });
+
+        if ($invalid !== null) {
+            return "a name, path, url or comment is not valid UTF-8: {$invalid}";
         }
+
+        $names = [...array_column($list['files'], 'name'), ...$list['directories']];
 
         $counts = array_count_values($names);
 

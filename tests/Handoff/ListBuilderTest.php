@@ -187,6 +187,19 @@ class ListBuilderTest extends TestCase
         $this->assertStringContainsString('sized.txt', $problems[1]);
     }
 
+    public function test_builtin_types_pass_the_read_override_check()
+    {
+        $client = new S3Client(['version' => 'latest', 'region' => 'us-east-1', 'credentials' => ['key' => 'AKIAEXAMPLE', 'secret' => 'secret']]);
+
+        $zip = (new Builder())
+            ->add((new S3File('s3://my-bucket/a.jpg', 'a.jpg'))->setS3Client($client)->setFilesize(1))
+            ->add(new \STS\ZipStream\Models\HttpFile('https://example.com/b.txt', 'b.txt'))
+            ->add(new LocalFile('/tmp/c.txt', 'c.txt'))
+            ->addRaw('d', 'd.txt');
+
+        $this->assertSame([], ListBuilder::problems($zip));
+    }
+
     public function test_duplicate_directories_sent_once()
     {
         $list = ListBuilder::build((new Builder())->addDirectory('d')->addDirectory('d/')->addDirectory('e'), 'k', 'https://cb');
