@@ -43,7 +43,12 @@ return [
         'url_lifetime'  => 6 * 3600,    // presigned URL lifetime, seconds
         'callback_url'  => env('ZIPSTREAM_HANDOFF_CALLBACK_URL'), // default: the package route
         'local'         => [
-            'socket'        => env('ZIPSTREAM_HANDOFF_SOCKET', '/run/zipstream/zipstream.sock'),
+            // The server's folder: binaries, config, socket and pending downloads.
+            'path'          => env('ZIPSTREAM_HANDOFF_PATH', storage_path('zipstream')),
+            'socket'        => env('ZIPSTREAM_HANDOFF_SOCKET'),           // default: server.sock in the path
+            'socket_mode'   => env('ZIPSTREAM_HANDOFF_SOCKET_MODE', '0660'),
+            'allowed_roots' => [storage_path('app')],                     // folders local files may come from
+            'version'       => env('ZIPSTREAM_SERVER_VERSION'),           // default: the version this package was tested with
             'internal_path' => '/_zipstream',
         ],
     ],

@@ -129,7 +129,7 @@ class HandoffTest extends TestCase
             ListBuilder::build($this->zip(), 'app1', 'https://app.test/_zipstream-callback'),
             json_decode($body, true)
         );
-        $this->assertSame('/run/zipstream/zipstream.sock', $this->history[0]['options']['curl'][CURLOPT_UNIX_SOCKET_PATH]);
+        $this->assertSame(storage_path('zipstream/server.sock'), $this->history[0]['options']['curl'][CURLOPT_UNIX_SOCKET_PATH]);
         $this->assertSame(2, $this->history[0]['options']['connect_timeout']);
         $this->assertSame(30, $this->history[0]['options']['timeout']);
     }

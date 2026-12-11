@@ -9,6 +9,7 @@ use STS\ZipStream\Console\HandoffCheckCommand;
 use STS\ZipStream\Contracts\HandoffDriver;
 use STS\ZipStream\Exceptions\HandoffNotConfiguredException;
 use STS\ZipStream\Handoff\LocalDriver;
+use STS\ZipStream\Handoff\Server;
 
 class ZipStreamServiceProvider extends PackageServiceProvider
 {
@@ -35,6 +36,7 @@ class ZipStreamServiceProvider extends PackageServiceProvider
         });
 
         $this->app->singleton('zipstream.handoff.http', fn () => new Client());
+        $this->app->singleton(Server::class);
 
         $this->app->bind(HandoffDriver::class, fn ($app) => match ($app['config']->get('zipstream.handoff.driver')) {
             'local' => new LocalDriver($app->make('zipstream.handoff.http')),

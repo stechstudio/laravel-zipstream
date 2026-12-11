@@ -52,7 +52,7 @@ class LocalDriver implements HandoffDriver
     protected function options(): array
     {
         return [
-            'curl' => [CURLOPT_UNIX_SOCKET_PATH => config('zipstream.handoff.local.socket')],
+            'curl' => [CURLOPT_UNIX_SOCKET_PATH => app(Server::class)->socket()],
             'connect_timeout' => config('zipstream.handoff.timeout'),
             'timeout' => config('zipstream.handoff.reply_timeout'),
             'http_errors' => false,

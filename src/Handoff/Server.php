@@ -1,0 +1,196 @@
+<?php
+
+namespace STS\ZipStream\Handoff;
+
+use GuzzleHttp\Exception\GuzzleException;
+use RuntimeException;
+use STS\ZipStream\Contracts\HandoffDriver;
+
+/**
+ * The app's own zipstream-server: where it lives on disk, its config, and
+ * whether it's running. Everything sits in one folder, by default
+ * storage/zipstream:
+ *
+ *   bin/zipstream-local-<version>   one file per installed version
+ *   bin/current                     link to the version in use
+ *   config.json                     written from Laravel config, mode 0600
+ *   server.sock                     the socket nginx and PHP talk to
+ *   pending/                        download lists waiting for their GET
+ */
+class Server
+{
+    /** The zipstream-server release this package release was tested against. */
+    public const VERSION = '1.0.0';
+
+    public function version(): string
+    {
+        return ltrim((string) (config('zipstream.handoff.local.version') ?: self::VERSION), 'v');
+    }
+
+    /**
+     * A path inside the folder. The folder is resolved through symlinks:
+     * storage_path() points into a release folder that a zero-downtime deploy
+     * deletes later, while the shared folder it links to stays.
+     */
+    public function path(string $relative = ''): string
+    {
+        $base = (string) config('zipstream.handoff.local.path');
+        $base = realpath($base) ?: rtrim($base, '/');
+
+        return $relative === '' ? $base : $base.'/'.$relative;
+    }
+
+    /** Create the folder and its bin and pending folders. */
+    public function prepare(): void
+    {
+        foreach (['' => 0755, 'bin' => 0755, 'pending' => 0700] as $dir => $mode) {
+            $path = $this->path($dir);
+            if (!is_dir($path) && !@mkdir($path, $mode, true) && !is_dir($path)) {
+                throw new RuntimeException("Couldn't create {$path}. Check that the app can write there.");
+            }
+        }
+    }
+
+    public function socket(): string
+    {
+        return config('zipstream.handoff.local.socket') ?: $this->path('server.sock');
+    }
+
+    public function currentLink(): string
+    {
+        return $this->path('bin/current');
+    }
+
+    public function configPath(): string
+    {
+        return $this->path('config.json');
+    }
+
+    public function pendingDir(): string
+    {
+        return $this->path('pending');
+    }
+
+    /** The version bin/current points at, or null if none is installed. */
+    public function installedVersion(): ?string
+    {
+        $target = @readlink($this->currentLink());
+
+        return $target !== false && preg_match('/^zipstream-local-(.+)$/', basename($target), $m) ? $m[1] : null;
+    }
+
+    /** @return array{0: string, 1: string} The release's os and arch names. */
+    public function platform(): array
+    {
+        $os = match ($this->os()) {
+            'Linux' => 'linux',
+            'Darwin' => 'darwin',
+            default => null,
+        };
+        $arch = match (strtolower($this->machine())) {
+            'x86_64', 'amd64' => 'amd64',
+            'aarch64', 'arm64' => 'arm64',
+            default => null,
+        };
+
+        if ($os === null || $arch === null) {
+            throw new RuntimeException(sprintf(
+                'zipstream-server has no build for %s on %s. It runs on Linux and macOS, on x86-64 or ARM64.',
+                $this->os(),
+                $this->machine()
+            ));
+        }
+
+        return [$os, $arch];
+    }
+
+    protected function os(): string
+    {
+        return PHP_OS_FAMILY;
+    }
+
+    protected function machine(): string
+    {
+        return php_uname('m');
+    }
+
+    /** The server's config, built from Laravel config. */
+    public function configContents(): string
+    {
+        $mode = config('zipstream.handoff.local.socket_mode') ?: '0660';
+
+        return json_encode([
+            'socket' => $this->socket(),
+            'socket_mode' => is_int($mode) ? sprintf('%04o', $mode) : (string) $mode,
+            'pending_dir' => $this->pendingDir(),
+            'apps' => [[
+                'key' => (string) config('zipstream.handoff.key'),
+                'secret' => (string) config('zipstream.handoff.secret'),
+                // The server compares resolved paths, and release paths are symlinks.
+                'allowed_roots' => array_values(array_filter(array_map(
+                    fn ($root) => realpath($root),
+                    (array) config('zipstream.handoff.local.allowed_roots', [])
+                ))),
+            ]],
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n";
+    }
+
+    /**
+     * Write config.json if its contents would change, or always with $force.
+     * The running server reloads when the file changes.
+     */
+    public function writeConfig(bool $force = false): bool
+    {
+        $this->prepare();
+        $path = $this->configPath();
+        $contents = $this->configContents();
+
+        if (!$force && is_file($path) && file_get_contents($path) === $contents) {
+            return false;
+        }
+
+        $this->atomicWrite($path, $contents, 0600);
+
+        return true;
+    }
+
+    public function configHash(): ?string
+    {
+        return is_file($this->configPath()) ? hash_file('sha256', $this->configPath()) : null;
+    }
+
+    /** The running server's /health reply, or null if nothing answers. */
+    public function health(): ?array
+    {
+        try {
+            $health = app(HandoffDriver::class)->health();
+        } catch (GuzzleException) {
+            return null;
+        }
+
+        return isset($health['versions']) ? $health : null;
+    }
+
+    /** Replace this process with $binary. Only returns by throwing. */
+    public function exec(string $binary, array $args): void
+    {
+        pcntl_exec($binary, $args);
+
+        throw new RuntimeException("Couldn't start {$binary}: ".pcntl_strerror(pcntl_get_last_error()));
+    }
+
+    protected function atomicWrite(string $path, string $contents, int $mode): void
+    {
+        $tmp = dirname($path).'/.'.basename($path).'.'.bin2hex(random_bytes(6));
+
+        try {
+            if (file_put_contents($tmp, $contents) !== strlen($contents) || !chmod($tmp, $mode) || !rename($tmp, $path)) {
+                throw new RuntimeException("Couldn't write {$path}.");
+            }
+        } finally {
+            if (file_exists($tmp)) {
+                unlink($tmp);
+            }
+        }
+    }
+}

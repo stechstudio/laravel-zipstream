@@ -60,7 +60,7 @@ class HandoffCheckTest extends TestCase
 
         $health = $this->history[0];
         $this->assertSame('/health', $health['request']->getUri()->getPath());
-        $this->assertSame('/run/zipstream/zipstream.sock', $health['options']['curl'][CURLOPT_UNIX_SOCKET_PATH]);
+        $this->assertSame(storage_path('zipstream/server.sock'), $health['options']['curl'][CURLOPT_UNIX_SOCKET_PATH]);
 
         $check = $this->history[1]['request']->getUri();
         // Real artisan takes the host from APP_URL; testbench's fake request says localhost.
@@ -79,10 +79,11 @@ class HandoffCheckTest extends TestCase
 
     public function test_command_reports_socket_down()
     {
+        config(['zipstream.handoff.local.socket' => '/run/zs/zipstream.sock']); // short, so the error box doesn't wrap it
         $this->mock->append(new ConnectException('No such file', new Request('GET', '/health')));
 
         $this->artisan('zipstream:handoff-check')
-            ->expectsOutputToContain('/run/zipstream/zipstream.sock')
+            ->expectsOutputToContain('/run/zs/zipstream.sock')
             ->assertExitCode(1);
 
         $this->assertCount(1, $this->history);

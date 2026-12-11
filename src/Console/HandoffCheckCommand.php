@@ -25,7 +25,7 @@ class HandoffCheckCommand extends Command
 
         $this->components->info('Config: enabled, key ['.config('zipstream.handoff.key').'], secret set.');
 
-        $socket = config('zipstream.handoff.local.socket');
+        $socket = app(\STS\ZipStream\Handoff\Server::class)->socket();
 
         try {
             $health = app(HandoffDriver::class)->health();
