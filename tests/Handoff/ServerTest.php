@@ -242,4 +242,103 @@ class ServerTest extends TestCase
             $this->history[0]['options']['curl'][CURLOPT_UNIX_SOCKET_PATH]
         );
     }
+
+    /** A Go-style RFC3339Nano time in UTC. */
+    protected function rfc3339(float $time): string
+    {
+        $fraction = sprintf('%09d', (int) round(($time - floor($time)) * 1e9));
+
+        return gmdate('Y-m-d\TH:i:s', (int) floor($time)).'.'.$fraction.'Z';
+    }
+
+    protected function fakeWithCurrent(): FakeServer
+    {
+        $server = new FakeServer();
+        $server->prepare();
+        symlink('zipstream-local-1.0.0', $server->currentLink());
+
+        return $server;
+    }
+
+    protected function worker(FakeServer $server, float $started, string $build = 'v1.0.0', ?string $hash = null): \Closure
+    {
+        return fn () => [
+            'versions' => [1],
+            'build' => $build,
+            'started_at' => $this->rfc3339($started),
+            'config_hash' => $hash ?? $server->configHash(),
+        ];
+    }
+
+    public function test_reload_waits_for_a_new_worker()
+    {
+        $server = $this->fakeWithCurrent();
+        $server->healthReplies = [
+            $this->worker($server, microtime(true) - 3600),
+            null, // the old worker is gone and the socket briefly quiet
+            fn () => $this->worker($server, microtime(true) + 1)(),
+        ];
+
+        $this->assertTrue($server->reload());
+
+        $this->assertSame(500, $server->slept);
+        $this->assertNotNull($server->configHash());
+    }
+
+    public function test_reload_waits_for_the_right_build_and_config()
+    {
+        $server = $this->fakeWithCurrent();
+        $later = microtime(true) + 1;
+        $server->healthReplies = [
+            $this->worker($server, $later, 'v0.9.0'),
+            $this->worker($server, $later, 'v1.0.0', 'stale'),
+            $this->worker($server, $later),
+        ];
+
+        $this->assertTrue($server->reload());
+        $this->assertSame(500, $server->slept);
+    }
+
+    public function test_reload_accepts_offsets_and_short_fractions()
+    {
+        $server = $this->fakeWithCurrent();
+        $started = (new \DateTimeImmutable('+1 hour', new \DateTimeZone('America/Chicago')))->format('Y-m-d\TH:i:s.5P');
+        $server->healthReplies = [fn () => [
+            'versions' => [1], 'build' => '1.0.0', 'started_at' => $started, 'config_hash' => $server->configHash(),
+        ]];
+
+        $this->assertTrue($server->reload());
+    }
+
+    public function test_reload_times_out()
+    {
+        $server = $this->fakeWithCurrent();
+        $server->healthReplies = [$this->worker($server, microtime(true) - 3600)];
+
+        $this->assertFalse($server->reload(2));
+        $this->assertSame(2000, $server->slept);
+    }
+
+    public function test_reload_counts_a_worker_started_while_the_config_was_written()
+    {
+        // The new worker can start the instant config.json changes, so the
+        // start time must be taken before writing, not after.
+        $server = new class extends FakeServer {
+            public float $written = 0;
+
+            public function writeConfig(bool $force = false): bool
+            {
+                $result = parent::writeConfig($force);
+                $this->written = microtime(true);
+                usleep(2000);
+
+                return $result;
+            }
+        };
+        $server->prepare();
+        symlink('zipstream-local-1.0.0', $server->currentLink());
+        $server->healthReplies = [fn () => $this->worker($server, $server->written)()];
+
+        $this->assertTrue($server->reload(1));
+    }
 }

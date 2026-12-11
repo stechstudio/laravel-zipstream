@@ -6,6 +6,7 @@ use GuzzleHttp\Client;
 use Spatie\LaravelPackageTools\Package;
 use Spatie\LaravelPackageTools\PackageServiceProvider;
 use STS\ZipStream\Console\HandoffCheckCommand;
+use STS\ZipStream\Console\InstallCommand;
 use STS\ZipStream\Contracts\HandoffDriver;
 use STS\ZipStream\Exceptions\HandoffNotConfiguredException;
 use STS\ZipStream\Handoff\LocalDriver;
@@ -15,7 +16,7 @@ class ZipStreamServiceProvider extends PackageServiceProvider
 {
     public function configurePackage(Package $package): void
     {
-        $package->name('zipstream')->hasConfigFile()->hasRoute('handoff')->hasCommand(HandoffCheckCommand::class);
+        $package->name('zipstream')->hasConfigFile()->hasRoute('handoff')->hasCommands([HandoffCheckCommand::class, InstallCommand::class]);
 
         $this->app->singleton(Factory::class);
 

@@ -2,6 +2,7 @@
 
 namespace STS\ZipStream\Handoff;
 
+use DateTimeImmutable;
 use GuzzleHttp\Exception\GuzzleException;
 use RuntimeException;
 use STS\ZipStream\Contracts\HandoffDriver;
@@ -169,6 +170,51 @@ class Server
         }
 
         return isset($health['versions']) ? $health : null;
+    }
+
+    /**
+     * Rewrite config.json so the server swaps in a new worker, then wait for
+     * that worker: started after the write, running bin/current's version
+     * with this config. False if it doesn't show up within $timeout seconds.
+     */
+    public function reload(int $timeout = 15): bool
+    {
+        // Before writing: the new worker can start the moment the file changes.
+        $since = microtime(true);
+        $this->writeConfig(true);
+        $version = $this->installedVersion();
+        $hash = $this->configHash();
+
+        for ($waited = 0; ; $waited += 250) {
+            $health = $this->health();
+            $started = $this->parseTime($health['started_at'] ?? '');
+
+            if ($started !== null && $started > $since
+                && ltrim((string) $health['build'], 'v') === $version
+                && ($health['config_hash'] ?? null) === $hash) {
+                return true;
+            }
+            if ($waited >= $timeout * 1000) {
+                return false;
+            }
+            $this->sleep(250);
+        }
+    }
+
+    protected function sleep(int $ms): void
+    {
+        usleep($ms * 1000);
+    }
+
+    /** Seconds since the epoch from Go's RFC3339Nano format, which PHP can't parse past microseconds. */
+    protected function parseTime(string $value): ?float
+    {
+        if (!preg_match('/^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)$/', $value, $m)) {
+            return null;
+        }
+        $time = DateTimeImmutable::createFromFormat('Y-m-d\TH:i:sP', $m[1].($m[3] === 'Z' ? '+00:00' : $m[3]));
+
+        return $time ? $time->getTimestamp() + (float) ('0.'.($m[2] ?: '0')) : null;
     }
 
     /** Replace this process with $binary. Only returns by throwing. */
