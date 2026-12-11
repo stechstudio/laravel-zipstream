@@ -36,12 +36,17 @@ class Handoff
             throw new HandoffNotSupportedException($problems);
         }
 
+        $list = ListBuilder::build($zip, (string) config('zipstream.handoff.key'), self::callbackUrl(), $files);
+
+        if ($reason = ListBuilder::unsendable($list)) {
+            Log::warning('zipstream: zip cannot be handed off, streaming with PHP', ['reason' => $reason]);
+
+            return null;
+        }
+
         $driver = app(HandoffDriver::class);
 
-        $body = json_encode(
-            ListBuilder::build($zip, (string) config('zipstream.handoff.key'), self::callbackUrl(), $files),
-            JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR
-        );
+        $body = json_encode($list, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
 
         try {
             $ticket = $driver->create($body, Signature::headers($secret, $body));

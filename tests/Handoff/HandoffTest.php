@@ -222,6 +222,29 @@ class HandoffTest extends TestCase
         $this->assertCount(0, $this->history);
     }
 
+    public function test_names_colliding_after_filter_stream_with_php()
+    {
+        $zip = (new Builder())->addRaw('1', 'a:b.txt')->addRaw('2', 'a_b.txt')->handoff();
+
+        $this->assertStreamsWithPhp($zip->response());
+
+        $this->assertCount(0, $this->history);
+        Log::shouldHaveReceived('warning')->once();
+        $this->assertCount(0, $this->handler->reported);
+    }
+
+    public function test_name_not_utf8_streams_with_php()
+    {
+        config(['zipstream.ascii_filenames' => false]);
+        $zip = (new Builder())->addRaw('1', "caf\xe9.txt")->handoff();
+
+        $this->assertStreamsWithPhp($zip->response());
+
+        $this->assertCount(0, $this->history);
+        Log::shouldHaveReceived('warning')->once();
+        $this->assertCount(0, $this->handler->reported);
+    }
+
     public function test_each_source_is_resolved_once()
     {
         $this->mock->append($this->created());

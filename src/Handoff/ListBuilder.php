@@ -14,6 +14,12 @@ class ListBuilder
     public const MAX_DATA = 1048576;
 
     /**
+     * Methods that change how a file's bytes are read. The server reads the raw source,
+     * so a subclass that overrides one of these, but not toHandoffSource(), would get wrong bytes.
+     */
+    public const READ_METHODS = ['getReadableStream', 'buildReadableStream', 'calculateFilesize'];
+
+    /**
      * Every reason this zip can't be handed off, as readable sentences.
      */
     public static function problems(Builder $zip, ?array $files = null): array
@@ -40,6 +46,8 @@ class ListBuilder
 
             if (!$file instanceof HandoffSource) {
                 $problems[] = "{$file->getZipPath()} (".get_class($file).') does not implement HandoffSource';
+            } elseif ($method = self::overriddenReadMethod($file)) {
+                $problems[] = "{$file->getZipPath()} (".get_class($file).") overrides {$method}() but not toHandoffSource(), so the hand-off server would send different bytes";
             }
         }
 
@@ -53,6 +61,45 @@ class ListBuilder
     }
 
     /**
+     * Why this list can't be sent even though the zip is supported, or null. PHP streams these.
+     */
+    public static function unsendable(array $list): ?string
+    {
+        $names = [...array_column($list['files'], 'name'), ...$list['directories']];
+        $texts = [$list['name'], $list['comment'], ...$names, ...array_column($list['files'], 'comment')];
+
+        foreach ($texts as $text) {
+            if (!mb_check_encoding((string) $text, 'UTF-8')) {
+                return 'a name or comment is not valid UTF-8: '.mb_scrub((string) $text, 'UTF-8');
+            }
+        }
+
+        $counts = array_count_values($names);
+
+        foreach ($counts as $name => $count) {
+            if ($count > 1) {
+                return "more than one entry is named {$name} once special characters are replaced";
+            }
+        }
+
+        return null;
+    }
+
+    protected static function overriddenReadMethod(HandoffSource $file): ?string
+    {
+        $handoffClass = (new \ReflectionMethod($file, 'toHandoffSource'))->getDeclaringClass()->getName();
+
+        foreach (self::READ_METHODS as $method) {
+            if (method_exists($file, $method)
+                && is_subclass_of((new \ReflectionMethod($file, $method))->getDeclaringClass()->getName(), $handoffClass)) {
+                return $method;
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * The version 1 list the hand-off server reads.
      */
     public static function build(Builder $zip, string $key, string $callbackUrl, ?array $files = null): array
@@ -63,10 +110,10 @@ class ListBuilder
             'name' => $zip->getOutputName(),
             'comment' => $zip->getComment(),
             'files' => $files ?? self::files($zip),
-            'directories' => array_map(
+            'directories' => array_values(array_unique(array_map(
                 fn (string $dir) => self::filterName(str_ends_with($dir, '/') ? $dir : $dir.'/'),
                 $zip->getDirectories()
-            ),
+            ))),
             'callback' => $callbackUrl,
         ];
     }

@@ -173,6 +173,27 @@ class ListBuilderTest extends TestCase
         $this->assertSame('Föö.txt', $list['files'][0]['name']);
     }
 
+    public function test_problem_subclass_changes_how_a_file_is_read()
+    {
+        $zip = $this->zip()
+            ->add(new ReversingFile('/tmp/r.txt', 'reversed.txt'))
+            ->add(new SizedFile('/tmp/s.txt', 'sized.txt'))
+            ->add(new SelfServingFile('/tmp/t.txt', 'own.txt'));
+
+        $problems = ListBuilder::problems($zip);
+        $this->assertCount(2, $problems);
+        $this->assertStringContainsString('reversed.txt', $problems[0]);
+        $this->assertStringContainsString(ReversingFile::class, $problems[0]);
+        $this->assertStringContainsString('sized.txt', $problems[1]);
+    }
+
+    public function test_duplicate_directories_sent_once()
+    {
+        $list = ListBuilder::build((new Builder())->addDirectory('d')->addDirectory('d/')->addDirectory('e'), 'k', 'https://cb');
+
+        $this->assertSame(['d/', 'e/'], $list['directories']);
+    }
+
     public function test_save_to_refused_when_handed_off()
     {
         $this->expectException(HandoffNotSupportedException::class);
@@ -201,5 +222,34 @@ class PlainFile extends File
     protected function buildWritableStream(): OutputStream
     {
         throw new \RuntimeException('not writable');
+    }
+}
+
+class ReversingFile extends LocalFile
+{
+    protected function buildReadableStream(): StreamInterface
+    {
+        return \GuzzleHttp\Psr7\Utils::streamFor(strrev((string) parent::buildReadableStream()));
+    }
+}
+
+class SizedFile extends LocalFile
+{
+    public function calculateFilesize(): int
+    {
+        return 1;
+    }
+}
+
+class SelfServingFile extends LocalFile
+{
+    protected function buildReadableStream(): StreamInterface
+    {
+        return \GuzzleHttp\Psr7\Utils::streamFor('own');
+    }
+
+    public function toHandoffSource(): array
+    {
+        return ['data' => 'own'];
     }
 }
