@@ -12,6 +12,7 @@ use STS\ZipStream\Contracts\FileContract;
 use STS\ZipStream\Events\ZipStreamed;
 use STS\ZipStream\Events\ZipStreaming;
 use STS\ZipStream\Exceptions\HandoffNotSupportedException;
+use STS\ZipStream\Handoff\Handoff;
 use STS\ZipStream\Models\File;
 use STS\ZipStream\Models\TempFile;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -271,6 +272,10 @@ class Builder implements Responsable
 
     public function response(): StreamedResponse
     {
+        if ($this->isHandedOff() && $response = Handoff::respond($this)) {
+            return $response;
+        }
+
         $this->sendHeaders = true;
 
         return new StreamedResponse(function () {

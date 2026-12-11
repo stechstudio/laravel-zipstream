@@ -1,0 +1,54 @@
+<?php
+
+namespace STS\ZipStream\Handoff;
+
+use GuzzleHttp\ClientInterface;
+use STS\ZipStream\Builder;
+use STS\ZipStream\Contracts\HandoffDriver;
+use STS\ZipStream\Exceptions\HandoffRefusedException;
+use Symfony\Component\HttpFoundation\StreamedResponse;
+
+class LocalDriver implements HandoffDriver
+{
+    public function __construct(protected ClientInterface $http)
+    {
+    }
+
+    public function create(string $body, array $headers): Ticket
+    {
+        $response = $this->http->request('POST', 'http://localhost/zips', $this->options() + [
+            'body' => $body,
+            'headers' => $headers + ['Content-Type' => 'application/json'],
+        ]);
+
+        $status = $response->getStatusCode();
+        $reply = json_decode((string) $response->getBody(), true);
+
+        if ($status !== 201 || !is_array($reply) || !isset($reply['id'], $reply['size'], $reply['sizes'])) {
+            throw new HandoffRefusedException(
+                $status,
+                is_array($reply) ? ($reply['error'] ?? null) : null,
+                is_array($reply) ? ($reply['message'] ?? '') : substr((string) $response->getBody(), 0, 200)
+            );
+        }
+
+        return new Ticket($reply['id'], $reply['size'], $reply['sizes']);
+    }
+
+    public function respond(Ticket $ticket, Builder $zip): StreamedResponse
+    {
+        return new StreamedResponse(fn () => null, 200, [
+            'X-Accel-Redirect' => rtrim(config('zipstream.handoff.local.internal_path'), '/').'/'.$ticket->id,
+        ]);
+    }
+
+    protected function options(): array
+    {
+        return [
+            'curl' => [CURLOPT_UNIX_SOCKET_PATH => config('zipstream.handoff.local.socket')],
+            'connect_timeout' => config('zipstream.handoff.timeout'),
+            'timeout' => config('zipstream.handoff.reply_timeout'),
+            'http_errors' => false,
+        ];
+    }
+}

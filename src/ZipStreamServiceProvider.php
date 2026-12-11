@@ -2,8 +2,12 @@
 
 namespace STS\ZipStream;
 
+use GuzzleHttp\Client;
 use Spatie\LaravelPackageTools\Package;
 use Spatie\LaravelPackageTools\PackageServiceProvider;
+use STS\ZipStream\Contracts\HandoffDriver;
+use STS\ZipStream\Exceptions\HandoffNotConfiguredException;
+use STS\ZipStream\Handoff\LocalDriver;
 
 class ZipStreamServiceProvider extends PackageServiceProvider
 {
@@ -27,6 +31,15 @@ class ZipStreamServiceProvider extends PackageServiceProvider
             }
 
             return new \Aws\S3\S3Client($config);
+        });
+
+        $this->app->singleton('zipstream.handoff.http', fn () => new Client());
+
+        $this->app->bind(HandoffDriver::class, fn ($app) => match ($app['config']->get('zipstream.handoff.driver')) {
+            'local' => new LocalDriver($app->make('zipstream.handoff.http')),
+            default => throw new HandoffNotConfiguredException(
+                "Unknown zipstream hand-off driver [{$app['config']->get('zipstream.handoff.driver')}]. The only driver is 'local'."
+            ),
         });
     }
 
