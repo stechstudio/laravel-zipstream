@@ -1,0 +1,205 @@
+<?php
+
+namespace STS\ZipStream\Tests\Handoff;
+
+use Aws\S3\S3Client;
+use Orchestra\Testbench\TestCase;
+use STS\ZipStream\Builder;
+use STS\ZipStream\Exceptions\HandoffNotSupportedException;
+use STS\ZipStream\Handoff\ListBuilder;
+use STS\ZipStream\Models\File;
+use STS\ZipStream\Models\LocalFile;
+use STS\ZipStream\Models\S3File;
+use STS\ZipStream\OutputStream;
+use STS\ZipStream\ZipStreamServiceProvider;
+use Psr\Http\Message\StreamInterface;
+use ZipStream\CompressionMethod;
+
+class ListBuilderTest extends TestCase
+{
+    protected function getPackageProviders($app)
+    {
+        return [ZipStreamServiceProvider::class];
+    }
+
+    protected function zip(): Builder
+    {
+        return (new Builder())->setName('photos')->addRaw('x', 'x.txt')->handoff();
+    }
+
+    public function test_handoff_marks_the_builder()
+    {
+        $zip = new Builder();
+        $this->assertFalse($zip->isHandedOff());
+        $this->assertSame($zip, $zip->handoff());
+        $this->assertTrue($zip->isHandedOff());
+    }
+
+    public function test_no_problems_for_a_plain_zip()
+    {
+        $this->assertSame([], ListBuilder::problems($this->zip()));
+    }
+
+    public function test_problem_cache_set()
+    {
+        $zip = $this->zip()->cache(new \GuzzleHttp\Psr7\Stream(fopen('php://memory', 'w+')));
+
+        $this->assertTrue($zip->hasCache());
+        $this->assertCount(1, ListBuilder::problems($zip));
+        $this->assertStringContainsString('cache', ListBuilder::problems($zip)[0]);
+    }
+
+    public function test_problem_then_set()
+    {
+        $zip = $this->zip()->then(fn () => null);
+
+        $this->assertTrue($zip->hasAfterProcessing());
+        $this->assertCount(1, ListBuilder::problems($zip));
+        $this->assertStringContainsString('then()', ListBuilder::problems($zip)[0]);
+    }
+
+    public function test_problem_deflate_config()
+    {
+        config(['zipstream.compression_method' => 'deflate']);
+
+        $problems = ListBuilder::problems($this->zip());
+        $this->assertCount(1, $problems);
+        $this->assertStringContainsString('deflate', $problems[0]);
+    }
+
+    public function test_problem_deflate_file_option()
+    {
+        $file = File::make('data', 'deflated.txt')->setOption('compressionMethod', CompressionMethod::DEFLATE);
+        $zip = $this->zip()->add($file);
+
+        $problems = ListBuilder::problems($zip);
+        $this->assertCount(1, $problems);
+        $this->assertStringContainsString('deflated.txt', $problems[0]);
+        $this->assertStringContainsString('deflate', $problems[0]);
+    }
+
+    public function test_problem_file_not_a_handoff_source()
+    {
+        $zip = $this->zip()->add(new PlainFile('/tmp/plain.txt', 'plain.txt'));
+
+        $problems = ListBuilder::problems($zip);
+        $this->assertCount(1, $problems);
+        $this->assertStringContainsString('plain.txt', $problems[0]);
+        $this->assertStringContainsString('HandoffSource', $problems[0]);
+    }
+
+    public function test_problem_data_over_limit()
+    {
+        $zip = $this->zip()->addRaw(str_repeat('a', 1048576), 'big.txt');
+
+        $problems = ListBuilder::problems($zip);
+        $this->assertCount(1, $problems);
+        $this->assertStringContainsString('1048577', $problems[0]);
+
+        $this->assertSame([], ListBuilder::problems((new Builder())->addRaw(str_repeat('a', 1048576), 'ok.txt')));
+    }
+
+    public function test_all_problems_reported_together()
+    {
+        config(['zipstream.compression_method' => 'deflate']);
+        $zip = $this->zip()->then(fn () => null);
+
+        $e = new HandoffNotSupportedException(ListBuilder::problems($zip));
+
+        $this->assertCount(2, $e->problems);
+        $this->assertSame(implode('; ', $e->problems), $e->getMessage());
+    }
+
+    public function test_list_shape()
+    {
+        $client = new S3Client([
+            'version' => 'latest',
+            'region' => 'us-east-1',
+            'credentials' => ['key' => 'AKIAEXAMPLE', 'secret' => 'secret'],
+        ]);
+
+        $zip = (new Builder())
+            ->setName('photos')
+            ->setComment('zip comment')
+            ->add((new S3File('s3://my-bucket/a/1.jpg', 'a/1.jpg'))->setS3Client($client)->setFilesize(2048)->setComment('first'))
+            ->add(new LocalFile('/var/www/storage/c.txt', 'c.txt'))
+            ->addRaw('hello', 'd.csv')
+            ->addDirectory('empty')
+            ->handoff();
+
+        $list = ListBuilder::build($zip, 'app1', 'https://app.test/_zipstream-callback');
+
+        $url = $list['files'][0]['url'];
+        $this->assertStringStartsWith('https://my-bucket.s3.amazonaws.com/a/1.jpg?', $url);
+        $this->assertStringContainsString('X-Amz-Signature=', $url);
+
+        $this->assertSame([
+            'v' => 1,
+            'key' => 'app1',
+            'name' => 'photos.zip',
+            'comment' => 'zip comment',
+            'files' => [
+                ['name' => 'a/1.jpg', 'size' => 2048, 'url' => $url, 'comment' => 'first'],
+                ['name' => 'c.txt', 'path' => '/var/www/storage/c.txt'],
+                ['name' => 'd.csv', 'data' => base64_encode('hello')],
+            ],
+            'directories' => ['empty/'],
+            'callback' => 'https://app.test/_zipstream-callback',
+        ], $list);
+    }
+
+    public function test_names_filtered_like_zipstream_php()
+    {
+        $zip = (new Builder())
+            ->addRaw('1', 'a:b?.txt')
+            ->addRaw('2', '/lead.txt')
+            ->addRaw('3', 'w\\x*y"z<>|.txt')
+            ->addDirectory('/dir:one');
+
+        $list = ListBuilder::build($zip, 'k', 'https://cb');
+
+        $this->assertSame(['a_b_.txt', 'lead.txt', 'w_x_y_z___.txt'], array_column($list['files'], 'name'));
+        $this->assertSame(['dir_one/'], $list['directories']);
+    }
+
+    public function test_ascii_filenames_applied_before_filter()
+    {
+        config(['zipstream.ascii_filenames' => true]);
+        $list = ListBuilder::build((new Builder())->addRaw('1', 'Föö.txt'), 'k', 'https://cb');
+        $this->assertSame('Foo.txt', $list['files'][0]['name']);
+
+        config(['zipstream.ascii_filenames' => false]);
+        $list = ListBuilder::build((new Builder())->addRaw('1', 'Föö.txt'), 'k', 'https://cb');
+        $this->assertSame('Föö.txt', $list['files'][0]['name']);
+    }
+
+    public function test_save_to_refused_when_handed_off()
+    {
+        $this->expectException(HandoffNotSupportedException::class);
+
+        $this->zip()->saveTo(new OutputStream(fopen('php://memory', 'w+')));
+    }
+}
+
+class PlainFile extends File
+{
+    public function canPredictZipDataSize(): bool
+    {
+        return true;
+    }
+
+    protected function calculateFilesize(): int
+    {
+        return 0;
+    }
+
+    protected function buildReadableStream(): StreamInterface
+    {
+        return \GuzzleHttp\Psr7\Utils::streamFor('');
+    }
+
+    protected function buildWritableStream(): OutputStream
+    {
+        throw new \RuntimeException('not writable');
+    }
+}

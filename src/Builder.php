@@ -11,6 +11,7 @@ use Psr\Http\Message\StreamInterface;
 use STS\ZipStream\Contracts\FileContract;
 use STS\ZipStream\Events\ZipStreamed;
 use STS\ZipStream\Events\ZipStreaming;
+use STS\ZipStream\Exceptions\HandoffNotSupportedException;
 use STS\ZipStream\Models\File;
 use STS\ZipStream\Models\TempFile;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -38,6 +39,8 @@ class Builder implements Responsable
     protected Closure $afterProcessing;
 
     protected array $directories = [];
+
+    protected bool $handoff = false;
 
     public function __construct(array $files = [])
     {
@@ -145,6 +148,10 @@ class Builder implements Responsable
 
     public function saveTo($output): int
     {
+        if ($this->handoff) {
+            throw new HandoffNotSupportedException(['saveTo() and saveToDisk() are not supported with handoff() yet']);
+        }
+
         $this->outputStream = match (true) {
             $output instanceof OutputStream    => $output,
             $output instanceof StreamInterface => new OutputStream($output),
@@ -201,6 +208,38 @@ class Builder implements Responsable
         $this->afterProcessing = $callback;
 
         return $this;
+    }
+
+    public function handoff(): self
+    {
+        $this->handoff = true;
+
+        return $this;
+    }
+
+    public function isHandedOff(): bool
+    {
+        return $this->handoff;
+    }
+
+    public function getFiles(): Collection
+    {
+        return $this->queue->values();
+    }
+
+    public function getDirectories(): array
+    {
+        return $this->directories;
+    }
+
+    public function hasCache(): bool
+    {
+        return isset($this->cacheOutputStream);
+    }
+
+    public function hasAfterProcessing(): bool
+    {
+        return isset($this->afterProcessing);
     }
 
     public function canPredictZipSize(): bool
