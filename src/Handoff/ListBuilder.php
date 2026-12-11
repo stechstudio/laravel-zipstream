@@ -16,8 +16,9 @@ class ListBuilder
     /**
      * Every reason this zip can't be handed off, as readable sentences.
      */
-    public static function problems(Builder $zip): array
+    public static function problems(Builder $zip, ?array $files = null): array
     {
+        $files ??= self::files($zip);
         $problems = [];
 
         if ($zip->hasCache()) {
@@ -32,8 +33,6 @@ class ListBuilder
             $problems[] = 'compression_method is set to deflate, and the hand-off server only stores';
         }
 
-        $data = 0;
-
         foreach ($zip->getFiles() as $file) {
             if ($file instanceof File && $file->getOption('compressionMethod') === CompressionMethod::DEFLATE) {
                 $problems[] = "{$file->getZipPath()} uses deflate compression, and the hand-off server only stores";
@@ -41,11 +40,10 @@ class ListBuilder
 
             if (!$file instanceof HandoffSource) {
                 $problems[] = "{$file->getZipPath()} (".get_class($file).') does not implement HandoffSource';
-                continue;
             }
-
-            $data += strlen($file->toHandoffSource()['data'] ?? '');
         }
+
+        $data = array_sum(array_map(fn (array $entry) => strlen(base64_decode($entry['data'] ?? '')), $files));
 
         if ($data > self::MAX_DATA) {
             $problems[] = "inline data totals {$data} bytes, over the ".self::MAX_DATA.'-byte limit';
@@ -57,20 +55,33 @@ class ListBuilder
     /**
      * The version 1 list the hand-off server reads.
      */
-    public static function build(Builder $zip, string $key, string $callbackUrl): array
+    public static function build(Builder $zip, string $key, string $callbackUrl, ?array $files = null): array
     {
         return [
             'v' => self::VERSION,
             'key' => $key,
             'name' => $zip->getOutputName(),
             'comment' => $zip->getComment(),
-            'files' => $zip->getFiles()->map(fn ($file) => self::file($file))->values()->all(),
+            'files' => $files ?? self::files($zip),
             'directories' => array_map(
                 fn (string $dir) => self::filterName(str_ends_with($dir, '/') ? $dir : $dir.'/'),
                 $zip->getDirectories()
             ),
             'callback' => $callbackUrl,
         ];
+    }
+
+    /**
+     * The list's file entries, resolving each source once: presigning S3 URLs is the slow part.
+     * Files that aren't a HandoffSource are left out; problems() reports them.
+     */
+    public static function files(Builder $zip): array
+    {
+        return $zip->getFiles()
+            ->filter(fn ($file) => $file instanceof HandoffSource)
+            ->map(fn (HandoffSource $file) => self::file($file))
+            ->values()
+            ->all();
     }
 
     protected static function file(HandoffSource $file): array

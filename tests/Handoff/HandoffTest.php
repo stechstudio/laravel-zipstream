@@ -222,6 +222,16 @@ class HandoffTest extends TestCase
         $this->assertCount(0, $this->history);
     }
 
+    public function test_each_source_is_resolved_once()
+    {
+        $this->mock->append($this->created());
+        CountingFile::$calls = 0;
+
+        (new Builder())->add(new CountingFile('/tmp/a', 'a.txt'))->handoff()->response();
+
+        $this->assertSame(1, CountingFile::$calls, 'presigning twice doubles the hand-off time');
+    }
+
     public function test_unserializable_meta_throws()
     {
         $this->mock->append($this->created());
@@ -229,5 +239,17 @@ class HandoffTest extends TestCase
         $this->expectException(\Exception::class);
 
         $this->zip()->setMeta(['fn' => fn () => 1])->response();
+    }
+}
+
+class CountingFile extends \STS\ZipStream\Models\LocalFile
+{
+    public static int $calls = 0;
+
+    public function toHandoffSource(): array
+    {
+        self::$calls++;
+
+        return parent::toHandoffSource();
     }
 }

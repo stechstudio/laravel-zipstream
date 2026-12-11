@@ -30,14 +30,16 @@ class Handoff
             throw new HandoffNotConfiguredException('Set ZIPSTREAM_HANDOFF_SECRET to use handoff(), or set ZIPSTREAM_HANDOFF_ENABLED=false.');
         }
 
-        if ($problems = ListBuilder::problems($zip)) {
+        $files = ListBuilder::files($zip);
+
+        if ($problems = ListBuilder::problems($zip, $files)) {
             throw new HandoffNotSupportedException($problems);
         }
 
         $driver = app(HandoffDriver::class);
 
         $body = json_encode(
-            ListBuilder::build($zip, (string) config('zipstream.handoff.key'), self::callbackUrl()),
+            ListBuilder::build($zip, (string) config('zipstream.handoff.key'), self::callbackUrl(), $files),
             JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR
         );
 
