@@ -6,11 +6,12 @@ use GuzzleHttp\ClientInterface;
 use GuzzleHttp\Exception\ConnectException;
 use STS\ZipStream\Builder;
 use STS\ZipStream\Contracts\HandoffDriver;
-use STS\ZipStream\Exceptions\HandoffRefusedException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class LocalDriver implements HandoffDriver
 {
+    use ParsesReplies;
+
     public function __construct(protected ClientInterface $http)
     {
     }
@@ -38,18 +39,7 @@ class LocalDriver implements HandoffDriver
             throw new ConnectException("Can't connect to the hand-off server at {$socket}: {$e->getMessage()}", $e->getRequest(), $e, method_exists($e, 'getHandlerContext') ? $e->getHandlerContext() : []);
         }
 
-        $status = $response->getStatusCode();
-        $reply = json_decode((string) $response->getBody(), true);
-
-        if ($status !== 201 || !is_array($reply) || !isset($reply['id'], $reply['size'], $reply['sizes'])) {
-            throw new HandoffRefusedException(
-                $status,
-                is_array($reply) ? ($reply['error'] ?? null) : null,
-                is_array($reply) ? ($reply['message'] ?? '') : substr((string) $response->getBody(), 0, 200)
-            );
-        }
-
-        return new Ticket($reply['id'], $reply['size'], $reply['sizes'], $reply['cache'] ?? null);
+        return $this->ticket($response);
     }
 
     public function health(): array

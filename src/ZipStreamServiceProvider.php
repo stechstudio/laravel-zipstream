@@ -13,6 +13,7 @@ use STS\ZipStream\Console\StatusCommand;
 use STS\ZipStream\Contracts\HandoffDriver;
 use STS\ZipStream\Exceptions\HandoffNotConfiguredException;
 use STS\ZipStream\Handoff\LocalDriver;
+use STS\ZipStream\Handoff\ServiceDriver;
 use STS\ZipStream\Handoff\Server;
 
 class ZipStreamServiceProvider extends PackageServiceProvider
@@ -50,8 +51,9 @@ class ZipStreamServiceProvider extends PackageServiceProvider
 
         $this->app->bind(HandoffDriver::class, fn ($app) => match ($app['config']->get('zipstream.handoff.driver')) {
             'local' => new LocalDriver($app->make('zipstream.handoff.http')),
+            'service' => new ServiceDriver($app->make('zipstream.handoff.http')),
             default => throw new HandoffNotConfiguredException(
-                "Unknown zipstream hand-off driver [{$app['config']->get('zipstream.handoff.driver')}]. The only driver is 'local'."
+                "Unknown zipstream hand-off driver [{$app['config']->get('zipstream.handoff.driver')}]. Use 'local' or 'service'."
             ),
         });
     }

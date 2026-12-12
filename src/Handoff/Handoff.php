@@ -15,6 +15,7 @@ use STS\ZipStream\Exceptions\HandoffNotConfiguredException;
 use STS\ZipStream\Exceptions\HandoffNotSupportedException;
 use STS\ZipStream\Exceptions\HandoffRefusedException;
 use STS\ZipStream\Exceptions\HandoffSaveFailedException;
+use STS\ZipStream\Exceptions\HandoffUnavailableException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class Handoff
@@ -53,6 +54,10 @@ class Handoff
             return null;
         } catch (HandoffRefusedException $e) {
             self::refused($e, 'streaming');
+
+            return null;
+        } catch (HandoffUnavailableException $e) {
+            self::unavailable($e, 'streaming');
 
             return null;
         } catch (GuzzleException $e) {
@@ -98,6 +103,10 @@ class Handoff
             self::refused($e, 'saving');
 
             return null;
+        } catch (HandoffUnavailableException $e) {
+            self::unavailable($e, 'saving');
+
+            return null;
         } catch (GuzzleException $e) {
             throw new HandoffSaveFailedException("Lost the hand-off server while it saved the zip: {$e->getMessage()}", 0, $e);
         }
@@ -116,6 +125,13 @@ class Handoff
     {
         if (!config('zipstream.handoff.enabled')) {
             return null;
+        }
+
+        if (config('zipstream.handoff.driver') === 'service') {
+            // A secret derived from APP_KEY would differ per app, and the service needs to know it.
+            if ((string) config('zipstream.handoff.secret') === '' || (string) config('zipstream.handoff.service.url') === '') {
+                throw new HandoffNotConfiguredException('The service hand-off driver needs ZIPSTREAM_HANDOFF_URL and ZIPSTREAM_HANDOFF_SECRET. Set both, or set ZIPSTREAM_HANDOFF_ENABLED=false.');
+            }
         }
 
         $secret = self::secret();
@@ -142,6 +158,15 @@ class Handoff
         $body = json_encode($list, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
 
         return [$body, Signature::headers($secret, $body)];
+    }
+
+    protected static function unavailable(HandoffUnavailableException $e, string $doing): void
+    {
+        if ($e->misconfigured) {
+            report($e);
+        } else {
+            Log::warning("zipstream: hand-off service unavailable, {$doing} with PHP", ['error' => $e->getMessage()]);
+        }
     }
 
     protected static function refused(HandoffRefusedException $e, string $doing): void
