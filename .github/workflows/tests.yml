@@ -13,8 +13,11 @@ jobs:
       fail-fast: false
       matrix:
         php: ['8.3', '8.5']
+        include:
+          - php: '8.5'
+            zip64: true
 
-    name: PHP ${{ matrix.php }}
+    name: PHP ${{ matrix.php }}${{ matrix.zip64 && ' (zip64)' || '' }}
 
     steps:
       - uses: actions/checkout@v5
@@ -28,5 +31,20 @@ jobs:
       - name: Install dependencies
         run: composer update --prefer-dist --no-interaction
 
+      # Run the real-server tests against the release the package installs.
+      - name: Download zipstream-server
+        run: |
+          version=$(sed -nE "s/.*const VERSION = '([^']+)'.*/\1/p" src/Handoff/Server.php)
+          test -n "$version"
+          base="https://github.com/stechstudio/zipstream-server/releases/download/v$version"
+          mkdir -p "$RUNNER_TEMP/zs" && cd "$RUNNER_TEMP/zs"
+          curl -fsSL -o zipstream-local-linux-amd64 "$base/zipstream-local-linux-amd64"
+          curl -fsSL -o checksums.txt "$base/checksums.txt"
+          grep ' zipstream-local-linux-amd64$' checksums.txt | sha256sum -c -
+          chmod +x zipstream-local-linux-amd64
+          echo "ZIPSTREAM_SERVER_BIN=$PWD/zipstream-local-linux-amd64" >> "$GITHUB_ENV"
+
       - name: Run tests
         run: vendor/bin/phpunit
+        env:
+          ZIPSTREAM_TEST_ZIP64: ${{ matrix.zip64 && '1' || '' }}
