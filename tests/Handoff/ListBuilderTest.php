@@ -49,6 +49,64 @@ class ListBuilderTest extends TestCase
         $this->assertStringContainsString('cache', ListBuilder::problems($zip)[0]);
     }
 
+    public function test_cache_to_local_adds_cache_target()
+    {
+        $zip = $this->zip()->cache('/tmp/zs-x/out.zip');
+
+        $this->assertSame([], ListBuilder::problems($zip));
+        $this->assertSame(['path' => '/tmp/zs-x/out.zip'], ListBuilder::build($zip, 'k', 'https://app/cb')['cache']);
+        $this->assertFileDoesNotExist('/tmp/zs-x/out.zip');
+    }
+
+    public function test_cache_to_stream_is_a_problem()
+    {
+        $problems = ListBuilder::problems($this->zip()->cache(new \GuzzleHttp\Psr7\Stream(fopen('php://memory', 'w+'))));
+
+        $this->assertSame(["cache() to a stream can't be handed off; pass a file path or disk"], $problems);
+    }
+
+    public function test_cache_to_anonymous_s3_is_a_problem()
+    {
+        config(['zipstream.aws_anonymous_client' => true]);
+
+        $problems = ListBuilder::problems($this->zip()->cache('s3://bucket/out.zip'));
+
+        $this->assertSame(['cache() to s3://bucket/out.zip needs S3 credentials to presign the upload'], $problems);
+    }
+
+    public function test_save_to_stream_is_a_problem()
+    {
+        $problems = ListBuilder::problems($this->zip(), null, new OutputStream(fopen('php://memory', 'w+')));
+
+        $this->assertSame(["saveTo() to a stream can't be handed off; pass a file path or disk"], $problems);
+    }
+
+    public function test_save_to_custom_writable_without_target_is_a_problem()
+    {
+        $problems = ListBuilder::problems($this->zip(), null, new PlainWritable('/tmp/out.zip'));
+
+        $this->assertCount(1, $problems);
+        $this->assertStringContainsString('does not implement HandoffTarget', $problems[0]);
+    }
+
+    public function test_target_overriding_write_method_is_a_problem()
+    {
+        $problems = ListBuilder::problems($this->zip(), null, new EncryptingLocalFile('/tmp/out.zip'));
+
+        $this->assertCount(1, $problems);
+        $this->assertStringContainsString('overrides buildWritableStream() but not toHandoffTarget()', $problems[0]);
+    }
+
+    public function test_build_has_targets_only_when_set()
+    {
+        $list = ListBuilder::build($this->zip(), 'k', 'https://app/cb');
+        $this->assertArrayNotHasKey('cache', $list);
+        $this->assertArrayNotHasKey('save', $list);
+
+        $list = ListBuilder::build($this->zip(), 'k', 'https://app/cb', null, new LocalFile('/tmp/o.zip'));
+        $this->assertSame(['path' => '/tmp/o.zip'], $list['save']);
+    }
+
     public function test_problem_then_set()
     {
         $zip = $this->zip()->then(fn () => null);
@@ -206,13 +264,6 @@ class ListBuilderTest extends TestCase
 
         $this->assertSame(['d/', 'e/'], $list['directories']);
     }
-
-    public function test_save_to_refused_when_handed_off()
-    {
-        $this->expectException(HandoffNotSupportedException::class);
-
-        $this->zip()->saveTo(new OutputStream(fopen('php://memory', 'w+')));
-    }
 }
 
 class PlainFile extends File
@@ -265,4 +316,19 @@ class SelfServingFile extends LocalFile
     {
         return ['data' => 'own'];
     }
+}
+
+class PlainWritable extends File
+{
+    public static function supports(string $source): bool { return false; }
+    public static function supportsWriting(): bool { return true; }
+    protected function buildReadableStream(): StreamInterface { throw new \LogicException(); }
+    protected function buildWritableStream(): OutputStream { return new OutputStream(fopen('php://memory', 'w')); }
+    public function canPredictZipDataSize(): bool { return true; }
+    protected function calculateFilesize(): int { return 0; }
+}
+
+class EncryptingLocalFile extends LocalFile
+{
+    protected function buildWritableStream(): OutputStream { return parent::buildWritableStream(); }
 }

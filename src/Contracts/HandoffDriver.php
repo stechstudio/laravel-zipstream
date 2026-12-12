@@ -17,6 +17,15 @@ interface HandoffDriver
     public function create(string $body, array $headers): Ticket;
 
     /**
+     * Send a list with a save target. The server replies once the zip is written,
+     * so this waits with no reply timeout unless save_timeout is set.
+     *
+     * @throws \GuzzleHttp\Exception\GuzzleException when the server can't be reached or the reply is lost
+     * @throws \STS\ZipStream\Exceptions\HandoffRefusedException when it answers with an error
+     */
+    public function save(string $body, array $headers): Ticket;
+
+    /**
      * The server's GET /health reply: ['versions' => int[], 'build' => string].
      *
      * @throws \GuzzleHttp\Exception\GuzzleException when the server can't be reached

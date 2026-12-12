@@ -3,9 +3,12 @@
 namespace STS\ZipStream\Tests\Handoff;
 
 use GuzzleHttp\Client;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Storage;
 use Orchestra\Testbench\TestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
 use STS\ZipStream\Builder;
+use STS\ZipStream\Events\ZipHandedOff;
 use STS\ZipStream\Handoff\ListBuilder;
 use STS\ZipStream\Handoff\LocalDriver;
 use STS\ZipStream\Handoff\Signature;
@@ -17,6 +20,8 @@ use ZipArchive;
  * Builds each zip with PHP and with the real zipstream-local binary, and checks they hold
  * the same entries. Set ZIPSTREAM_SERVER_BIN to the binary to run it, and
  * ZIPSTREAM_TEST_ZIP64=1 to add a 4 GB entry (about 9 GB of temp disk, a minute or so).
+ * Set ZIPSTREAM_TEST_S3_ENDPOINT to an S3-compatible server, such as RustFS, to test S3 targets;
+ * ZIPSTREAM_TEST_S3_KEY and ZIPSTREAM_TEST_S3_SECRET default to zstest and zstest-secret.
  */
 class RealServerTest extends TestCase
 {
@@ -228,22 +233,151 @@ class RealServerTest extends TestCase
         $this->assertSame(0, $server->drainingDownloads());
     }
 
+    public function test_local_save_matches_php_zip()
+    {
+        $this->useHandoff();
+        Event::fake([ZipHandedOff::class]);
+        $make = fn () => (new Builder())->setName('saved')
+            ->add(self::file('save.txt', str_repeat('save me ', 5000)), 'save.txt')
+            ->addRaw('raw', 'raw.txt');
+        $dir = self::$dir.'/files/save-'.bin2hex(random_bytes(3));
+
+        $size = $make()->handoff()->saveTo($dir);
+
+        Event::assertDispatched(ZipHandedOff::class);
+        $this->assertSame(filesize("{$dir}/saved.zip"), $size);
+        $this->assertSame([], glob("{$dir}/*.part-*"));
+        $this->assertMatchesPhpZip($make, "{$dir}/saved.zip");
+    }
+
+    public function test_local_cache_matches_php_zip()
+    {
+        $make = fn () => (new Builder())
+            ->add(self::file('cache.txt', str_repeat('cache me ', 5000)), 'cache.txt')
+            ->addRaw('raw', 'raw.txt');
+        $cache = self::$dir.'/files/cache-'.bin2hex(random_bytes(3)).'/cache.zip';
+
+        $download = $this->download($make()->cache($cache));
+
+        $this->waitFor(fn () => is_file($cache), 'the cache file');
+        $this->assertSame(md5_file($download), md5_file($cache));
+        $this->assertMatchesPhpZip($make, $cache);
+    }
+
+    public function test_cancelled_download_still_completes_cache()
+    {
+        $path = self::file('cancel.bin', random_bytes(32 * 1024 ** 2));
+        $make = fn () => (new Builder())->add($path, 'cancel.bin');
+        $dir = self::$dir.'/files/cancel-'.bin2hex(random_bytes(3));
+        $ticket = $this->ticket($make()->cache("{$dir}/cache.zip"));
+
+        $conn = stream_socket_client('unix://'.self::$socket);
+        fwrite($conn, "GET /zips/{$ticket->id} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        fread($conn, 65536);
+        fclose($conn);
+        $this->assertFileDoesNotExist("{$dir}/cache.zip", 'the cache finished before the visitor left, so this tests nothing');
+
+        $this->waitFor(fn () => is_file("{$dir}/cache.zip"), 'the cache file');
+        $this->assertSame([], glob("{$dir}/*.part-*"));
+        $this->assertMatchesPhpZip($make, "{$dir}/cache.zip");
+    }
+
+    public function test_s3_save_and_cache()
+    {
+        if (!$endpoint = getenv('ZIPSTREAM_TEST_S3_ENDPOINT')) {
+            $this->markTestSkipped('Set ZIPSTREAM_TEST_S3_ENDPOINT to an S3-compatible server to test S3 targets.');
+        }
+
+        config(['filesystems.disks.s3test' => [
+            'driver' => 's3', 'key' => getenv('ZIPSTREAM_TEST_S3_KEY') ?: 'zstest',
+            'secret' => getenv('ZIPSTREAM_TEST_S3_SECRET') ?: 'zstest-secret', 'region' => 'us-east-1',
+            'bucket' => 'zipstream-test', 'endpoint' => $endpoint, 'use_path_style_endpoint' => true,
+        ]]);
+        $disk = Storage::disk('s3test');
+        if (!$disk->getClient()->doesBucketExist('zipstream-test')) {
+            $disk->getClient()->createBucket(['Bucket' => 'zipstream-test']);
+        }
+        $this->useHandoff();
+        Event::fake([ZipHandedOff::class]);
+        $prefix = 'run-'.bin2hex(random_bytes(3));
+        $make = fn () => (new Builder())->setName('s3')
+            ->add(self::file('s3.txt', str_repeat('to s3 ', 50000)), 's3.txt')
+            ->addRaw('raw', 'raw.txt');
+
+        $size = $make()->handoff()->saveToDisk('s3test', $prefix);
+
+        Event::assertDispatched(ZipHandedOff::class);
+        $saved = self::$dir.'/s3-saved.zip';
+        file_put_contents($saved, $disk->get("{$prefix}/s3.zip"));
+        $this->assertSame($size, filesize($saved));
+        $this->assertMatchesPhpZip($make, $saved);
+
+        $download = $this->download($make()->cacheToDisk('s3test', "{$prefix}/cache.zip"));
+
+        $this->waitFor(fn () => $disk->exists("{$prefix}/cache.zip"), 'the S3 cache object');
+        $cached = self::$dir.'/s3-cached.zip';
+        file_put_contents($cached, $disk->get("{$prefix}/cache.zip"));
+        $this->assertSame(md5_file($download), md5_file($cached));
+        $this->assertMatchesPhpZip($make, $cached);
+    }
+
+    protected function useHandoff(): void
+    {
+        config([
+            'zipstream.handoff.enabled' => true,
+            'zipstream.handoff.key' => 'test',
+            'zipstream.handoff.secret' => 'test-secret',
+            'zipstream.handoff.callback_url' => 'http://127.0.0.1:9/cb',
+        ]);
+    }
+
+    protected function ticket(Builder $zip): \STS\ZipStream\Handoff\Ticket
+    {
+        $body = json_encode(ListBuilder::build($zip, 'test', 'http://127.0.0.1:9/cb'), JSON_UNESCAPED_SLASHES);
+
+        return (new LocalDriver(new Client()))->create($body, Signature::headers('test-secret', $body));
+    }
+
+    /**
+     * Download the zip from the server and return the file it went to.
+     */
+    protected function download(Builder $zip): string
+    {
+        $ticket = $this->ticket($zip);
+
+        $path = self::$dir.'/server.zip';
+        $response = (new Client())->get('http://localhost/zips/'.$ticket->id, [
+            'curl' => [CURLOPT_UNIX_SOCKET_PATH => self::$socket],
+            'sink' => $path,
+        ]);
+
+        $this->assertSame(filesize($path), (int) $response->getHeaderLine('Content-Length'));
+        $this->assertSame($ticket->size, filesize($path));
+
+        return $path;
+    }
+
+    protected function waitFor(\Closure $done, string $what): void
+    {
+        for ($i = 0; $i < 200 && !$done(); $i++) {
+            usleep(50_000);
+        }
+
+        $this->assertTrue($done(), "timed out waiting for {$what}; server log ends:\n".substr(file_get_contents(self::$dir.'/server.log'), -2000));
+    }
+
     protected function assertSameZips(\Closure $make): void
+    {
+        $this->assertMatchesPhpZip($make, $this->download($make()));
+    }
+
+    /**
+     * Build the zip with PHP and check the server's zip at $serverPath holds the same entries.
+     */
+    protected function assertMatchesPhpZip(\Closure $make, string $serverPath): void
     {
         $phpPath = self::$dir.'/php.zip';
         $make()->saveTo(new OutputStream(fopen($phpPath, 'w')));
-
-        $body = json_encode(ListBuilder::build($make(), 'test', 'http://127.0.0.1:9/cb'), JSON_UNESCAPED_SLASHES);
-        $ticket = (new LocalDriver(new Client()))->create($body, Signature::headers('test-secret', $body));
-
-        $serverPath = self::$dir.'/server.zip';
-        $response = (new Client())->get('http://localhost/zips/'.$ticket->id, [
-            'curl' => [CURLOPT_UNIX_SOCKET_PATH => self::$socket],
-            'sink' => $serverPath,
-        ]);
-
-        $this->assertSame(filesize($serverPath), (int) $response->getHeaderLine('Content-Length'));
-        $this->assertSame($ticket->size, filesize($serverPath));
 
         foreach (['php' => $phpPath, 'server' => $serverPath] as $label => $path) {
             $this->assertZipToolsAccept($label, $path);

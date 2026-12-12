@@ -5,6 +5,7 @@ namespace STS\ZipStream\Tests\Handoff;
 use Aws\S3\S3Client;
 use Orchestra\Testbench\TestCase;
 use STS\ZipStream\Contracts\HandoffSource;
+use STS\ZipStream\Contracts\HandoffTarget;
 use STS\ZipStream\Models\HttpFile;
 use STS\ZipStream\Models\LocalFile;
 use STS\ZipStream\Models\S3File;
@@ -35,6 +36,34 @@ class HandoffSourceTest extends TestCase
         $this->assertStringContainsString('some/key.pdf', $source['url']);
         $this->assertStringContainsString('X-Amz-Expires=21600', $source['url']);
         $this->assertStringContainsString('X-Amz-Signature=', $source['url']);
+    }
+
+    public function test_s3_file_presigns_put()
+    {
+        $client = new S3Client([
+            'version' => 'latest',
+            'region' => 'us-east-1',
+            'credentials' => ['key' => 'AKIAEXAMPLE', 'secret' => 'secret'],
+        ]);
+
+        $file = (new S3File('s3://my-bucket/zips/out.zip'))->setS3Client($client);
+        $target = $file->toHandoffTarget();
+
+        $this->assertInstanceOf(HandoffTarget::class, $file);
+        $this->assertSame(['url', 'headers', 'max_size'], array_keys($target));
+        $this->assertStringContainsString('my-bucket', $target['url']);
+        $this->assertStringContainsString('zips/out.zip', $target['url']);
+        $this->assertStringContainsString('X-Amz-Signature=', $target['url']);
+        $this->assertStringContainsString('X-Amz-Expires=21600', $target['url']);
+        $this->assertSame('application/zip', $target['headers']['Content-Type']);
+        $this->assertSame([], array_filter(array_keys($target['headers']), fn ($k) => strtolower($k) === 'host'));
+        $this->assertSame(5368709120, $target['max_size']);
+        $this->assertFalse($file->isAnonymous());
+    }
+
+    public function test_local_file_target_is_path()
+    {
+        $this->assertSame(['path' => '/tmp/out.zip'], (new LocalFile('/tmp/out.zip'))->toHandoffTarget());
     }
 
     public function test_s3_anonymous_gives_plain_url()
