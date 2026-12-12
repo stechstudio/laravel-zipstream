@@ -319,6 +319,19 @@ class ServerTest extends TestCase
         $this->assertSame(2000, $server->slept);
     }
 
+    public function test_reload_deadline_counts_slow_health_checks()
+    {
+        $server = $this->fakeWithCurrent();
+        $server->healthReplies = [function () use ($server) {
+            $server->clock += 10; // a health check that hangs for 10 seconds
+
+            return null;
+        }];
+
+        $this->assertFalse($server->reload(15));
+        $this->assertSame(250, $server->slept); // checks at 0 s and 10.25 s, then the clock reads 20.25 s
+    }
+
     public function test_reload_counts_a_worker_started_while_the_config_was_written()
     {
         // The new worker can start the instant config.json changes, so the

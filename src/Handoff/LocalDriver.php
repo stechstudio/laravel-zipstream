@@ -37,7 +37,8 @@ class LocalDriver implements HandoffDriver
 
     public function health(): array
     {
-        $response = $this->http->request('GET', 'http://localhost/health', $this->options());
+        // /health answers at once, so a slow reply means a hung server.
+        $response = $this->http->request('GET', 'http://localhost/health', ['timeout' => 5] + $this->options());
 
         return (array) json_decode((string) $response->getBody(), true);
     }

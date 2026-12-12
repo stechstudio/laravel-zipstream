@@ -185,7 +185,9 @@ class Server
         $version = $this->installedVersion();
         $hash = $this->configHash();
 
-        for ($waited = 0; ; $waited += 250) {
+        $deadline = $this->now() + $timeout;
+
+        while (true) {
             $health = $this->health();
             $started = $this->parseTime($health['started_at'] ?? '');
 
@@ -194,11 +196,16 @@ class Server
                 && ($health['config_hash'] ?? null) === $hash) {
                 return true;
             }
-            if ($waited >= $timeout * 1000) {
+            if ($this->now() >= $deadline) {
                 return false;
             }
             $this->sleep(250);
         }
+    }
+
+    protected function now(): float
+    {
+        return microtime(true);
     }
 
     protected function sleep(int $ms): void

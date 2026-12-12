@@ -20,6 +20,7 @@ use STS\ZipStream\Events\ZipHandedOff;
 use STS\ZipStream\Exceptions\HandoffNotConfiguredException;
 use STS\ZipStream\Exceptions\HandoffNotSupportedException;
 use STS\ZipStream\Exceptions\HandoffRefusedException;
+use STS\ZipStream\Contracts\HandoffDriver;
 use STS\ZipStream\Handoff\ListBuilder;
 use STS\ZipStream\Handoff\Signature;
 use STS\ZipStream\ZipStreamServiceProvider;
@@ -132,6 +133,17 @@ class HandoffTest extends TestCase
         $this->assertSame(storage_path('zipstream/server.sock'), $this->history[0]['options']['curl'][CURLOPT_UNIX_SOCKET_PATH]);
         $this->assertSame(2, $this->history[0]['options']['connect_timeout']);
         $this->assertSame(30, $this->history[0]['options']['timeout']);
+    }
+
+    public function test_health_check_gives_up_in_seconds()
+    {
+        // /health answers at once. A deploy waiting on a hung server must not
+        // sit out the 30 second reply timeout on every poll.
+        $this->mock->append(new Response(200, [], '{"versions":[1]}'));
+
+        app(HandoffDriver::class)->health();
+
+        $this->assertSame(5, $this->history[0]['options']['timeout']);
     }
 
     public function test_connect_failure_falls_back_with_warning()

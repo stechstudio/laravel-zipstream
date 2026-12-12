@@ -20,6 +20,9 @@ class FakeServer extends Server
 
     public int $slept = 0;
 
+    /** Seconds on the fake clock; sleep() moves it on. */
+    public float $clock = 0;
+
     protected function os(): string
     {
         return $this->os;
@@ -57,5 +60,11 @@ class FakeServer extends Server
     protected function sleep(int $ms): void
     {
         $this->slept += $ms;
+        $this->clock += $ms / 1000;
+    }
+
+    protected function now(): float
+    {
+        return $this->clock;
     }
 }
