@@ -21,7 +21,7 @@ use STS\ZipStream\Contracts\HandoffDriver;
 class Server
 {
     /** The zipstream-server release this package release was tested against. */
-    public const VERSION = '1.0.1';
+    public const VERSION = '1.0.2';
 
     public function version(): string
     {
