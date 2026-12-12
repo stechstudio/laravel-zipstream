@@ -6,6 +6,7 @@ use GuzzleHttp\Exception\GuzzleException;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\URL;
 use STS\ZipStream\Contracts\HandoffDriver;
+use STS\ZipStream\Exceptions\HandoffUnavailableException;
 use STS\ZipStream\Handoff\Handoff;
 use STS\ZipStream\Handoff\Server;
 
@@ -17,10 +18,18 @@ class HandoffCheckCommand extends Command
 
     public function handle(Server $server): int
     {
-        $this->versions($server);
+        $service = config('zipstream.handoff.driver') === 'service';
+
+        if (!$service) {
+            $this->versions($server);
+        }
 
         if (!config('zipstream.handoff.enabled')) {
             return $this->failed('Config: hand-off is disabled. Set ZIPSTREAM_HANDOFF_ENABLED=true.');
+        }
+
+        if ($service) {
+            return $this->checkService($server);
         }
 
         if (Handoff::secret() === '') {
@@ -80,6 +89,95 @@ class HandoffCheckCommand extends Command
         }
 
         $this->components->info('Download: served by the hand-off server through nginx.');
+
+        return self::SUCCESS;
+    }
+
+    /**
+     * The service driver: the service answers, the app redirects to it, and the service sends the zip.
+     */
+    protected function checkService(Server $server): int
+    {
+        $url = rtrim((string) config('zipstream.handoff.service.url'), '/');
+
+        if ($url === '' || (string) config('zipstream.handoff.secret') === '') {
+            return $this->failed('Config: the service driver needs two settings.', [
+                'Set ZIPSTREAM_HANDOFF_URL to the service address, and ZIPSTREAM_HANDOFF_SECRET to this app\'s secret in the service\'s config.json.',
+            ]);
+        }
+
+        $this->components->info("Config: enabled, service driver at {$url}, key [".config('zipstream.handoff.key').'].');
+
+        try {
+            $health = app(HandoffDriver::class)->health();
+        } catch (GuzzleException|HandoffUnavailableException $e) {
+            return $this->failed("Server: can't reach {$url}.", [
+                $e->getMessage(),
+                'Check that the service box is up, that its nginx passes requests to the server, and that its certificate is valid.',
+            ]);
+        }
+
+        if (!in_array(1, $health['versions'] ?? [], true)) {
+            return $this->failed('Server: it does not accept protocol version 1. Upgrade zipstream-server.');
+        }
+
+        $build = ltrim((string) ($health['build'] ?? 'unknown'), 'v');
+        $wanted = $server->version();
+
+        $this->components->info("Server: running build [{$build}] at {$url}.");
+
+        // Older or newer builds speak the same protocol, so a mismatch only warns.
+        if ($build !== $wanted) {
+            $this->components->warn("Server: this app was tested with build {$wanted}.");
+            $this->line('  Upgrade the service to it when you can.');
+        }
+
+        $check = URL::temporarySignedRoute('zipstream.handoff.check', now()->addMinute());
+        $http = app('zipstream.handoff.http');
+
+        try {
+            $response = $http->request('GET', $check, ['http_errors' => false, 'timeout' => 30, 'allow_redirects' => false]);
+        } catch (GuzzleException $e) {
+            return $this->failed("Download: can't reach {$check}. Check APP_URL. ({$e->getMessage()})");
+        }
+
+        $status = $response->getStatusCode();
+
+        if ($status === 200) {
+            return $this->failed('Download: the zip streamed from PHP, not the service.', [
+                "The app answered 200 instead of redirecting. Check the app's log for why hand-off fell back to PHP.",
+            ]);
+        }
+
+        if ($status !== 302) {
+            return $this->failed("Download: {$check} returned {$status}.");
+        }
+
+        $location = $response->getHeaderLine('Location');
+
+        if (!str_starts_with($location, $url.'/zips/')) {
+            return $this->failed('Download: the app redirected somewhere other than the service.', [
+                "It sent the browser to {$location}, not to {$url}/zips/.",
+            ]);
+        }
+
+        try {
+            $download = $http->request('GET', $location, ['http_errors' => false, 'timeout' => 30]);
+        } catch (GuzzleException $e) {
+            return $this->failed("Download: can't download from {$url}.", [$e->getMessage()]);
+        }
+
+        if ($download->getStatusCode() !== 200) {
+            return $this->failed("Download: the service answered {$download->getStatusCode()}.", ["For {$location}."]);
+        }
+
+        if (!$download->hasHeader('X-Zipstream-Server')) {
+            return $this->failed('Download: the reply did not come from the zipstream server.', [
+                "Check that nginx on the service box passes {$url} to the server.",
+            ]);
+        }
+
+        $this->components->info('Download: the app redirected to the service, and the service sent the zip.');
 
         return self::SUCCESS;
     }

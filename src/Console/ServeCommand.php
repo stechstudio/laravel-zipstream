@@ -9,12 +9,18 @@ use STS\ZipStream\Handoff\Server;
 
 class ServeCommand extends Command
 {
+    use RunsLocalServer;
+
     protected $signature = 'zipstream:serve';
 
     protected $description = 'Run the hand-off server: point a daemon (supervisor, Ploi, systemd) at this command';
 
     public function handle(Server $server): int
     {
+        if ($this->usesService()) {
+            return self::FAILURE;
+        }
+
         if (!config('zipstream.handoff.enabled')) {
             return $this->failed('Hand-off is disabled. Set ZIPSTREAM_HANDOFF_ENABLED=true.');
         }

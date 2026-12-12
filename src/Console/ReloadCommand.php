@@ -7,12 +7,18 @@ use STS\ZipStream\Handoff\Server;
 
 class ReloadCommand extends Command
 {
+    use RunsLocalServer;
+
     protected $signature = 'zipstream:reload';
 
     protected $description = 'Switch the running hand-off server to the installed version and current config, without dropping downloads';
 
     public function handle(Server $server): int
     {
+        if ($this->usesService()) {
+            return self::FAILURE;
+        }
+
         if (($health = $server->health()) === null) {
             $this->error("zipstream-server isn't running. Start it with php artisan zipstream:serve.");
 
