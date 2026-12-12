@@ -44,7 +44,19 @@ jobs:
           chmod +x zipstream-local-linux-amd64
           echo "ZIPSTREAM_SERVER_BIN=$PWD/zipstream-local-linux-amd64" >> "$GITHUB_ENV"
 
+      # An S3-compatible server for the S3 cache and save tests. MinIO no longer
+      # publishes images, so this uses RustFS.
+      - name: Start S3 server
+        run: |
+          docker run -d -p 9000:9000 -e RUSTFS_ACCESS_KEY=zstest -e RUSTFS_SECRET_KEY=zstest-secret rustfs/rustfs
+          for i in $(seq 1 60); do
+            curl -s -o /dev/null http://127.0.0.1:9000/ && exit 0
+            sleep 1
+          done
+          echo "S3 server did not start" && exit 1
+
       - name: Run tests
         run: vendor/bin/phpunit
         env:
           ZIPSTREAM_TEST_ZIP64: ${{ matrix.zip64 && '1' || '' }}
+          ZIPSTREAM_TEST_S3_ENDPOINT: http://127.0.0.1:9000
