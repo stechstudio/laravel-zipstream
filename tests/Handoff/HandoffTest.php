@@ -404,7 +404,7 @@ class HandoffTest extends TestCase
 
     public function test_save_connect_failure_falls_back_to_php()
     {
-        $this->mock->append(new ConnectException('cURL error 7: refused', new Request('POST', '/zips'), null, ['errno' => 7]));
+        $this->mock->append(new ConnectException('cURL error 7: refused', new Request('POST', '/zips'), null, ['errno' => 7, 'size_upload' => 0.0]));
         $dir = $this->saveDir();
 
         $this->zip()->saveTo($dir);
@@ -415,7 +415,7 @@ class HandoffTest extends TestCase
 
     public function test_save_timeout_after_connecting_throws()
     {
-        $this->mock->append(new ConnectException('cURL error 28: Operation timed out', new Request('POST', '/zips'), null, ['errno' => 28]));
+        $this->mock->append(new ConnectException('cURL error 28: Operation timed out', new Request('POST', '/zips'), null, ['errno' => 28, 'size_upload' => 512.0]));
         $dir = $this->saveDir();
 
         try {
@@ -427,9 +427,22 @@ class HandoffTest extends TestCase
         $this->assertFileDoesNotExist($dir.'/photos.zip');
     }
 
+    // curl reports a timeout before the request was sent as errno 28 too.
+    public function test_save_connect_timeout_falls_back_to_php()
+    {
+        $this->mock->append(new ConnectException('cURL error 28: Connection timed out', new Request('POST', '/zips'), null, ['errno' => 28, 'size_upload' => 0.0]));
+        $dir = $this->saveDir();
+
+        $this->zip()->saveTo($dir);
+
+        $this->assertSavedWithPhp($dir);
+    }
+
+    // Guzzle raises a ConnectException, not a RequestException, when the server
+    // reads the request and closes without a reply.
     public function test_save_dropped_connection_throws()
     {
-        $this->mock->append(new RequestException('cURL error 52: Empty reply from server', new Request('POST', '/zips'), null, null, ['errno' => 52]));
+        $this->mock->append(new ConnectException('cURL error 52: Empty reply from server', new Request('POST', '/zips'), null, ['errno' => 52, 'size_upload' => 512.0]));
         $dir = $this->saveDir();
 
         $this->expectException(HandoffSaveFailedException::class);
