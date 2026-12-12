@@ -35,6 +35,9 @@ class Builder implements Responsable
 
     protected OutputStream $outputStream;
 
+    /** Where cache() sends a copy. A file isn't opened until PHP streams, so a handed-off zip leaves no empty file. */
+    protected StreamInterface|FileContract $cacheOutput;
+
     protected StreamInterface $cacheOutputStream;
 
     protected Closure $afterProcessing;
@@ -132,10 +135,10 @@ class Builder implements Responsable
 
     public function cache($output): self
     {
-        $this->cacheOutputStream = match (true) {
+        $this->cacheOutput = match (true) {
             $output instanceof StreamInterface => $output,
-            $output instanceof FileContract    => $output->getWritableStream(),
-            is_string($output)                 => File::makeWriteable($output)->getWritableStream(),
+            $output instanceof FileContract    => $output,
+            is_string($output)                 => File::makeWriteable($output),
             default                            => throw new InvalidArgumentException('Invalid cache output provided'),
         };
 
@@ -235,7 +238,12 @@ class Builder implements Responsable
 
     public function hasCache(): bool
     {
-        return isset($this->cacheOutputStream);
+        return isset($this->cacheOutput);
+    }
+
+    public function getCacheOutput(): StreamInterface|FileContract|null
+    {
+        return $this->cacheOutput ?? null;
     }
 
     public function hasAfterProcessing(): bool
@@ -314,7 +322,10 @@ class Builder implements Responsable
             $this->outputStream = new OutputStream(fopen('php://output', 'wb'));
         }
 
-        if (isset($this->cacheOutputStream)) {
+        if (isset($this->cacheOutput)) {
+            $this->cacheOutputStream ??= $this->cacheOutput instanceof FileContract
+                ? $this->cacheOutput->getWritableStream()
+                : $this->cacheOutput;
             $this->outputStream->cacheTo($this->cacheOutputStream);
         }
 
