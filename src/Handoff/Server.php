@@ -50,6 +50,10 @@ class Server
                 throw new RuntimeException("Couldn't create {$path}. Check that the app can write there.");
             }
         }
+        // Laravel's .gitignore doesn't cover this folder, and config.json holds secrets.
+        if (!file_exists($ignore = $this->path('.gitignore'))) {
+            file_put_contents($ignore, "*\n");
+        }
     }
 
     public function socket(): string

@@ -319,6 +319,16 @@ class ServerTest extends TestCase
         $this->assertSame(2000, $server->slept);
     }
 
+    public function test_prepare_keeps_the_folder_out_of_git()
+    {
+        // Laravel's .gitignore doesn't cover storage/zipstream, and
+        // config.json holds the app secrets.
+        $server = new FakeServer();
+        $server->prepare();
+
+        $this->assertSame("*\n", file_get_contents($server->path('.gitignore')));
+    }
+
     public function test_config_is_private_before_the_secrets_go_in()
     {
         $server = new class extends FakeServer {
