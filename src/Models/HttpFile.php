@@ -2,13 +2,14 @@
 
 namespace STS\ZipStream\Models;
 
+use STS\ZipStream\Contracts\HandoffSource;
 use GuzzleHttp\Psr7\Utils;
 use Illuminate\Support\Str;
 use Psr\Http\Message\StreamInterface;
 use STS\ZipStream\Exceptions\NotWritableException;
 use STS\ZipStream\OutputStream;
 
-class HttpFile extends File
+class HttpFile extends File implements HandoffSource
 {
     private const HEADER_CONTENT_LENGTH = 'content-length';
 
@@ -56,5 +57,10 @@ class HttpFile extends File
         }
 
         return $this->headers;
+    }
+
+    public function toHandoffSource(): array
+    {
+        return ['url' => $this->getSource()];
     }
 }

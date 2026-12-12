@@ -30,5 +30,26 @@ return [
     ],
 
     // https://docs.aws.amazon.com/sdk-for-php/v3/developer-guide/guide_credentials_anonymous.html
-    'aws_anonymous_client' => env('AWS_ANONYMOUS', false)
+    'aws_anonymous_client' => env('AWS_ANONYMOUS', false),
+
+    // Hand a download off to a zipstream server, freeing the PHP worker. See ->handoff().
+    'handoff' => [
+        'enabled'       => env('ZIPSTREAM_HANDOFF_ENABLED', true),
+        'driver'        => env('ZIPSTREAM_HANDOFF_DRIVER', 'local'),
+        'key'           => env('ZIPSTREAM_HANDOFF_KEY', env('APP_NAME')),
+        'secret'        => env('ZIPSTREAM_HANDOFF_SECRET'), // default: derived from APP_KEY
+        'timeout'       => 2,           // seconds to connect before falling back
+        'reply_timeout' => 30,          // seconds to wait for the reply, which may include size lookups
+        'url_lifetime'  => 6 * 3600,    // presigned URL lifetime, seconds
+        'callback_url'  => env('ZIPSTREAM_HANDOFF_CALLBACK_URL'), // default: the package route
+        'local'         => [
+            // The server's folder: binaries, config, socket and pending downloads.
+            'path'          => env('ZIPSTREAM_HANDOFF_PATH', storage_path('zipstream')),
+            'socket'        => env('ZIPSTREAM_HANDOFF_SOCKET'),           // default: server.sock in the path
+            'socket_mode'   => env('ZIPSTREAM_HANDOFF_SOCKET_MODE', '0660'),
+            'allowed_roots' => ['/'],                                     // folders local files may come from; '/' allows any path the site user can read
+            'version'       => env('ZIPSTREAM_SERVER_VERSION'),           // default: the version this package was tested with
+            'internal_path' => '/_zipstream',
+        ],
+    ],
 ];

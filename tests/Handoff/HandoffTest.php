@@ -1,0 +1,324 @@
+<?php
+
+namespace STS\ZipStream\Tests\Handoff;
+
+use GuzzleHttp\Client;
+use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Handler\MockHandler;
+use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Middleware;
+use GuzzleHttp\Psr7\Request;
+use GuzzleHttp\Psr7\Response;
+use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Foundation\Exceptions\Handler;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Log;
+use Orchestra\Testbench\TestCase;
+use STS\ZipStream\Builder;
+use STS\ZipStream\Events\ZipHandedOff;
+use STS\ZipStream\Exceptions\HandoffNotConfiguredException;
+use STS\ZipStream\Exceptions\HandoffNotSupportedException;
+use STS\ZipStream\Exceptions\HandoffRefusedException;
+use STS\ZipStream\Contracts\HandoffDriver;
+use STS\ZipStream\Handoff\Handoff;
+use STS\ZipStream\Handoff\ListBuilder;
+use STS\ZipStream\Handoff\Signature;
+use STS\ZipStream\ZipStreamServiceProvider;
+use Symfony\Component\HttpFoundation\StreamedResponse;
+use Throwable;
+
+class HandoffTest extends TestCase
+{
+    protected array $history = [];
+
+    protected MockHandler $mock;
+
+    protected $handler;
+
+    protected function getPackageProviders($app)
+    {
+        return [ZipStreamServiceProvider::class];
+    }
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        config([
+            'zipstream.handoff.key' => 'app1',
+            'zipstream.handoff.secret' => 'test-secret',
+            'zipstream.handoff.callback_url' => 'https://app.test/_zipstream-callback',
+        ]);
+
+        $this->mock = new MockHandler();
+        $stack = HandlerStack::create($this->mock);
+        $stack->push(Middleware::history($this->history));
+        $this->app->instance('zipstream.handoff.http', new Client(['handler' => $stack]));
+
+        $this->handler = new class($this->app) extends Handler {
+            public array $reported = [];
+
+            public function report(Throwable $e)
+            {
+                $this->reported[] = $e;
+            }
+        };
+        $this->app->instance(ExceptionHandler::class, $this->handler);
+
+        Event::fake([ZipHandedOff::class]);
+        Log::spy();
+    }
+
+    protected function zip(): Builder
+    {
+        return (new Builder())->setName('photos')->addRaw('hello', 'a.txt')->setMeta(['order' => 7])->handoff();
+    }
+
+    protected function created(): Response
+    {
+        return new Response(201, [], json_encode(['id' => 'abc', 'size' => 999, 'sizes' => [5]]));
+    }
+
+    protected function assertStreamsWithPhp(StreamedResponse $response): void
+    {
+        $this->assertFalse($response->headers->has('X-Accel-Redirect'));
+    }
+
+    public function test_handoff_returns_accel_redirect()
+    {
+        $this->mock->append($this->created());
+
+        $response = $this->zip()->response();
+
+        $this->assertInstanceOf(StreamedResponse::class, $response);
+        $this->assertSame('/_zipstream/abc', $response->headers->get('X-Accel-Redirect'));
+
+        ob_start();
+        $response->sendContent();
+        $this->assertSame('', ob_get_clean());
+
+        Event::assertDispatched(ZipHandedOff::class, fn ($e) => $e->id === 'abc' && $e->size === 999 && $e->builder->getOutputName() === 'photos.zip');
+
+        $snapshot = Cache::get('zipstream:handoff:abc');
+        $this->assertSame('photos.zip', $snapshot['name']);
+        $this->assertSame(['order' => 7], $snapshot['meta']);
+        $this->assertSame(5, $snapshot['files'][0]['size']);
+        $this->assertSame('a.txt', $snapshot['files'][0]['zipPath']);
+    }
+
+    public function test_request_is_signed()
+    {
+        $this->mock->append($this->created());
+
+        $this->zip()->response();
+
+        $this->assertCount(1, $this->history);
+        /** @var Request $request */
+        $request = $this->history[0]['request'];
+        $body = (string) $request->getBody();
+
+        $this->assertSame('POST', $request->getMethod());
+        $this->assertSame('/zips', $request->getUri()->getPath());
+        $this->assertSame('application/json', $request->getHeaderLine('Content-Type'));
+        $this->assertTrue(Signature::verify(
+            'test-secret',
+            $request->getHeaderLine('X-Zipstream-Timestamp'),
+            $request->getHeaderLine('X-Zipstream-Signature'),
+            $body
+        ));
+        $this->assertSame(
+            ListBuilder::build($this->zip(), 'app1', 'https://app.test/_zipstream-callback'),
+            json_decode($body, true)
+        );
+        $this->assertSame(storage_path('zipstream/server.sock'), $this->history[0]['options']['curl'][CURLOPT_UNIX_SOCKET_PATH]);
+        $this->assertSame(2, $this->history[0]['options']['connect_timeout']);
+        $this->assertSame(30, $this->history[0]['options']['timeout']);
+    }
+
+    public function test_health_check_gives_up_in_seconds()
+    {
+        // /health answers at once. A deploy waiting on a hung server must not
+        // sit out the 30 second reply timeout on every poll.
+        $this->mock->append(new Response(200, [], '{"versions":[1]}'));
+
+        app(HandoffDriver::class)->health();
+
+        $this->assertSame(5, $this->history[0]['options']['timeout']);
+    }
+
+    public function test_connect_failure_warning_names_the_socket()
+    {
+        config(['zipstream.handoff.local.socket' => '/run/zs/test.sock']);
+        $this->mock->append(new ConnectException('cURL error 7: Failed to connect to localhost port 80', new Request('POST', '/zips')));
+
+        $this->assertStreamsWithPhp($this->zip()->response());
+
+        Log::shouldHaveReceived('warning')->once()->withArgs(fn ($message, $context) => str_starts_with($context['error'], "Can't connect to the hand-off server at /run/zs/test.sock: cURL error 7"));
+    }
+
+    public function test_connect_failure_falls_back_with_warning()
+    {
+        $this->mock->append(new ConnectException('refused', new Request('POST', '/zips')));
+
+        $this->assertStreamsWithPhp($this->zip()->response());
+
+        Log::shouldHaveReceived('warning')->once();
+        $this->assertCount(0, $this->handler->reported);
+        Event::assertNotDispatched(ZipHandedOff::class);
+        $this->assertNull(Cache::get('zipstream:handoff:abc'));
+    }
+
+    public function test_size_unknown_falls_back_with_warning()
+    {
+        $this->mock->append(new Response(422, [], json_encode(['error' => 'size_unknown', 'message' => 'no length'])));
+
+        $this->assertStreamsWithPhp($this->zip()->response());
+
+        Log::shouldHaveReceived('warning')->once();
+        $this->assertCount(0, $this->handler->reported);
+    }
+
+    public function test_other_refusal_is_reported_and_falls_back()
+    {
+        $this->mock->append(new Response(401, [], json_encode(['error' => 'bad_signature', 'message' => 'nope'])));
+
+        $this->assertStreamsWithPhp($this->zip()->response());
+
+        $this->assertCount(1, $this->handler->reported);
+        $e = $this->handler->reported[0];
+        $this->assertInstanceOf(HandoffRefusedException::class, $e);
+        $this->assertSame('bad_signature', $e->errorCode);
+        $this->assertSame(401, $e->status);
+        Log::shouldNotHaveReceived('warning');
+    }
+
+    public function test_server_error_is_reported_and_falls_back()
+    {
+        $this->mock->append(new Response(500, [], 'boom'));
+
+        $this->assertStreamsWithPhp($this->zip()->response());
+
+        $this->assertCount(1, $this->handler->reported);
+        $this->assertSame(500, $this->handler->reported[0]->status);
+        $this->assertNull($this->handler->reported[0]->errorCode);
+    }
+
+    public function test_disabled_streams_with_php_silently()
+    {
+        config(['zipstream.handoff.enabled' => false, 'zipstream.handoff.secret' => null]);
+
+        $this->assertStreamsWithPhp($this->zip()->response());
+
+        $this->assertCount(0, $this->history);
+        Log::shouldNotHaveReceived('warning');
+        $this->assertCount(0, $this->handler->reported);
+    }
+
+    public function test_secret_defaults_to_one_derived_from_the_app_key()
+    {
+        config(['zipstream.handoff.secret' => null, 'app.key' => $key = 'base64:'.base64_encode(str_repeat('a', 32))]);
+
+        $this->assertSame(hash_hmac('sha256', 'zipstream-handoff', $key), Handoff::secret());
+    }
+
+    public function test_a_set_secret_wins_over_the_app_key()
+    {
+        $this->assertSame('test-secret', Handoff::secret());
+    }
+
+    public function test_missing_secret_and_app_key_throws()
+    {
+        config(['zipstream.handoff.secret' => null, 'app.key' => null]);
+
+        $this->expectException(HandoffNotConfiguredException::class);
+        $this->expectExceptionMessage('APP_KEY');
+
+        $this->zip()->response();
+    }
+
+    public function test_unknown_driver_throws()
+    {
+        config(['zipstream.handoff.driver' => 'rust']);
+
+        $this->expectException(HandoffNotConfiguredException::class);
+
+        $this->zip()->response();
+    }
+
+    public function test_unsupported_throws_before_any_request()
+    {
+        try {
+            $this->zip()->then(fn () => null)->response();
+            $this->fail('Expected HandoffNotSupportedException');
+        } catch (HandoffNotSupportedException $e) {
+            $this->assertCount(1, $e->problems);
+        }
+
+        $this->assertCount(0, $this->history);
+    }
+
+    public function test_names_colliding_after_filter_stream_with_php()
+    {
+        $zip = (new Builder())->addRaw('1', 'a:b.txt')->addRaw('2', 'a_b.txt')->handoff();
+
+        $this->assertStreamsWithPhp($zip->response());
+
+        $this->assertCount(0, $this->history);
+        Log::shouldHaveReceived('warning')->once();
+        $this->assertCount(0, $this->handler->reported);
+    }
+
+    public function test_name_not_utf8_streams_with_php()
+    {
+        config(['zipstream.ascii_filenames' => false]);
+        $zip = (new Builder())->addRaw('1', "caf\xe9.txt")->handoff();
+
+        $this->assertStreamsWithPhp($zip->response());
+
+        $this->assertCount(0, $this->history);
+        Log::shouldHaveReceived('warning')->once();
+        $this->assertCount(0, $this->handler->reported);
+    }
+
+    public function test_source_path_not_utf8_streams_with_php()
+    {
+        $zip = (new Builder())->add(new \STS\ZipStream\Models\LocalFile("/tmp/caf\xe9.txt", 'cafe.txt'))->handoff();
+
+        $this->assertStreamsWithPhp($zip->response());
+
+        $this->assertCount(0, $this->history);
+        Log::shouldHaveReceived('warning')->once();
+    }
+
+    public function test_each_source_is_resolved_once()
+    {
+        $this->mock->append($this->created());
+        CountingFile::$calls = 0;
+
+        (new Builder())->add(new CountingFile('/tmp/a', 'a.txt'))->handoff()->response();
+
+        $this->assertSame(1, CountingFile::$calls, 'presigning twice doubles the hand-off time');
+    }
+
+    public function test_unserializable_meta_throws()
+    {
+        $this->mock->append($this->created());
+
+        $this->expectException(\Exception::class);
+
+        $this->zip()->setMeta(['fn' => fn () => 1])->response();
+    }
+}
+
+class CountingFile extends \STS\ZipStream\Models\LocalFile
+{
+    public static int $calls = 0;
+
+    public function toHandoffSource(): array
+    {
+        self::$calls++;
+
+        return parent::toHandoffSource();
+    }
+}

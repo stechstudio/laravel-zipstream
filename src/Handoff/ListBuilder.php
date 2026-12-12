@@ -1,0 +1,168 @@
+<?php
+
+namespace STS\ZipStream\Handoff;
+
+use STS\ZipStream\Builder;
+use STS\ZipStream\Contracts\HandoffSource;
+use STS\ZipStream\Models\File;
+use ZipStream\CompressionMethod;
+
+class ListBuilder
+{
+    public const VERSION = 1;
+
+    public const MAX_DATA = 1048576;
+
+    /**
+     * Methods that change how a file's bytes are read. The server reads the raw source,
+     * so a subclass that overrides one of these, but not toHandoffSource(), would get wrong bytes.
+     */
+    public const READ_METHODS = ['getReadableStream', 'buildReadableStream', 'calculateFilesize'];
+
+    /**
+     * Every reason this zip can't be handed off, as readable sentences.
+     */
+    public static function problems(Builder $zip, ?array $files = null): array
+    {
+        $files ??= self::files($zip);
+        $problems = [];
+
+        if ($zip->hasCache()) {
+            $problems[] = 'cache() and cacheToDisk() are not supported with handoff() yet';
+        }
+
+        if ($zip->hasAfterProcessing()) {
+            $problems[] = 'then() callbacks cannot run on the hand-off server';
+        }
+
+        if (config('zipstream.compression_method') === 'deflate') {
+            $problems[] = 'compression_method is set to deflate, and the hand-off server only stores';
+        }
+
+        foreach ($zip->getFiles() as $file) {
+            if ($file instanceof File && $file->getOption('compressionMethod') === CompressionMethod::DEFLATE) {
+                $problems[] = "{$file->getZipPath()} uses deflate compression, and the hand-off server only stores";
+            }
+
+            if (!$file instanceof HandoffSource) {
+                $problems[] = "{$file->getZipPath()} (".get_class($file).') does not implement HandoffSource';
+            } elseif ($method = self::overriddenReadMethod($file)) {
+                $problems[] = "{$file->getZipPath()} (".get_class($file).") overrides {$method}() but not toHandoffSource(), so the hand-off server would send different bytes";
+            }
+        }
+
+        $data = array_sum(array_map(fn (array $entry) => strlen(base64_decode($entry['data'] ?? '')), $files));
+
+        if ($data > self::MAX_DATA) {
+            $problems[] = "inline data totals {$data} bytes, over the ".self::MAX_DATA.'-byte limit';
+        }
+
+        return $problems;
+    }
+
+    /**
+     * Why this list can't be sent even though the zip is supported, or null. PHP streams these.
+     */
+    public static function unsendable(array $list): ?string
+    {
+        $invalid = null;
+        array_walk_recursive($list, function ($value) use (&$invalid) {
+            if (is_string($value) && !mb_check_encoding($value, 'UTF-8')) {
+                $invalid ??= mb_scrub($value, 'UTF-8');
+            }
+        });
+
+        if ($invalid !== null) {
+            return "a name, path, url or comment is not valid UTF-8: {$invalid}";
+        }
+
+        $names = [...array_column($list['files'], 'name'), ...$list['directories']];
+
+        $counts = array_count_values($names);
+
+        foreach ($counts as $name => $count) {
+            if ($count > 1) {
+                return "more than one entry is named {$name} once special characters are replaced";
+            }
+        }
+
+        return null;
+    }
+
+    protected static function overriddenReadMethod(HandoffSource $file): ?string
+    {
+        $handoffClass = (new \ReflectionMethod($file, 'toHandoffSource'))->getDeclaringClass()->getName();
+
+        foreach (self::READ_METHODS as $method) {
+            if (method_exists($file, $method)
+                && is_subclass_of((new \ReflectionMethod($file, $method))->getDeclaringClass()->getName(), $handoffClass)) {
+                return $method;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The version 1 list the hand-off server reads.
+     */
+    public static function build(Builder $zip, string $key, string $callbackUrl, ?array $files = null): array
+    {
+        return [
+            'v' => self::VERSION,
+            'key' => $key,
+            'name' => $zip->getOutputName(),
+            'comment' => $zip->getComment(),
+            'files' => $files ?? self::files($zip),
+            'directories' => array_values(array_unique(array_map(
+                fn (string $dir) => self::filterName(str_ends_with($dir, '/') ? $dir : $dir.'/'),
+                $zip->getDirectories()
+            ))),
+            'callback' => $callbackUrl,
+        ];
+    }
+
+    /**
+     * The list's file entries, resolving each source once: presigning S3 URLs is the slow part.
+     * Files that aren't a HandoffSource are left out; problems() reports them.
+     */
+    public static function files(Builder $zip): array
+    {
+        return $zip->getFiles()
+            ->filter(fn ($file) => $file instanceof HandoffSource)
+            ->map(fn (HandoffSource $file) => self::file($file))
+            ->values()
+            ->all();
+    }
+
+    protected static function file(HandoffSource $file): array
+    {
+        $entry = ['name' => self::filterName($file->getZipPath())];
+
+        if ($file instanceof File && $file->hasKnownFilesize()) {
+            $entry['size'] = $file->getFilesize();
+        }
+
+        $source = $file->toHandoffSource();
+
+        if (array_key_exists('data', $source)) {
+            $source['data'] = base64_encode($source['data']);
+        }
+
+        $entry += $source;
+
+        if ($file instanceof File && $file->getComment() !== '') {
+            $entry['comment'] = $file->getComment();
+        }
+
+        return $entry;
+    }
+
+    /**
+     * zipstream-php's own filter (File::filterFilename), so names match a PHP-built zip.
+     */
+    public static function filterName(string $name): string
+    {
+        return str_replace(['\\', ':', '*', '?', '"', '<', '>', '|'], '_', ltrim($name, '/'));
+    }
+}
