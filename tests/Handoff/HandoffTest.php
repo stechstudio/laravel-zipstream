@@ -4,6 +4,7 @@ namespace STS\ZipStream\Tests\Handoff;
 
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Exception\RequestException;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
@@ -17,6 +18,9 @@ use Illuminate\Support\Facades\Log;
 use Orchestra\Testbench\TestCase;
 use STS\ZipStream\Builder;
 use STS\ZipStream\Events\ZipHandedOff;
+use STS\ZipStream\Events\ZipHandoffComplete;
+use STS\ZipStream\Exceptions\HandoffSaveFailedException;
+use STS\ZipStream\OutputStream;
 use STS\ZipStream\Exceptions\HandoffNotConfiguredException;
 use STS\ZipStream\Exceptions\HandoffNotSupportedException;
 use STS\ZipStream\Exceptions\HandoffRefusedException;
@@ -341,6 +345,151 @@ class HandoffTest extends TestCase
         $this->expectException(\Exception::class);
 
         $this->zip()->setMeta(['fn' => fn () => 1])->response();
+    }
+
+    protected function saveDir(): string
+    {
+        return sys_get_temp_dir().'/zs-save-'.uniqid();
+    }
+
+    protected function saved(array $extra = []): Response
+    {
+        return new Response(201, [], json_encode(['id' => 'abc', 'size' => 123, 'sizes' => [5]] + $extra));
+    }
+
+    protected function assertSavedWithPhp(string $dir): void
+    {
+        $zip = new \ZipArchive();
+        $this->assertTrue($zip->open($dir.'/photos.zip'), 'PHP did not save the zip');
+        $this->assertSame('hello', $zip->getFromName('a.txt'));
+        $zip->close();
+    }
+
+    public function test_save_returns_size_and_fires_both_events()
+    {
+        Event::fake([ZipHandedOff::class, ZipHandoffComplete::class]);
+        $this->mock->append($this->saved());
+        $dir = $this->saveDir();
+
+        $this->assertSame(123, $this->zip()->saveTo($dir));
+
+        $list = json_decode((string) $this->history[0]['request']->getBody(), true);
+        $this->assertSame(['path' => $dir.'/photos.zip'], $list['save']);
+        $this->assertArrayNotHasKey('cache', $list);
+        Event::assertDispatched(ZipHandedOff::class, fn ($e) => $e->id === 'abc' && $e->size === 123);
+        Event::assertDispatched(ZipHandoffComplete::class, fn ($e) => $e->id === 'abc' && $e->status === 'completed' && $e->bytes === 123 && $e->cacheStatus === null);
+        $this->assertNull(Cache::get('zipstream:handoff:abc'));
+        $this->assertFileDoesNotExist($dir.'/photos.zip');
+    }
+
+    public function test_save_has_no_reply_timeout_by_default()
+    {
+        $this->mock->append($this->saved());
+
+        $this->zip()->saveTo($this->saveDir());
+
+        $this->assertSame(0, $this->history[0]['options']['timeout']);
+        $this->assertSame(2, $this->history[0]['options']['connect_timeout']);
+    }
+
+    public function test_save_timeout_setting_caps_the_wait()
+    {
+        config(['zipstream.handoff.save_timeout' => 600]);
+        $this->mock->append($this->saved());
+
+        $this->zip()->saveTo($this->saveDir());
+
+        $this->assertSame(600, $this->history[0]['options']['timeout']);
+    }
+
+    public function test_save_connect_failure_falls_back_to_php()
+    {
+        $this->mock->append(new ConnectException('cURL error 7: refused', new Request('POST', '/zips'), null, ['errno' => 7]));
+        $dir = $this->saveDir();
+
+        $this->zip()->saveTo($dir);
+
+        $this->assertSavedWithPhp($dir);
+        Log::shouldHaveReceived('warning')->once();
+    }
+
+    public function test_save_timeout_after_connecting_throws()
+    {
+        $this->mock->append(new ConnectException('cURL error 28: Operation timed out', new Request('POST', '/zips'), null, ['errno' => 28]));
+        $dir = $this->saveDir();
+
+        try {
+            $this->zip()->saveTo($dir);
+            $this->fail('no exception');
+        } catch (HandoffSaveFailedException $e) {
+            $this->assertStringContainsString('timed out', $e->getMessage());
+        }
+        $this->assertFileDoesNotExist($dir.'/photos.zip');
+    }
+
+    public function test_save_dropped_connection_throws()
+    {
+        $this->mock->append(new RequestException('cURL error 52: Empty reply from server', new Request('POST', '/zips'), null, null, ['errno' => 52]));
+        $dir = $this->saveDir();
+
+        $this->expectException(HandoffSaveFailedException::class);
+        $this->zip()->saveTo($dir);
+    }
+
+    public function test_save_target_too_large_throws()
+    {
+        $this->mock->append(new Response(422, [], json_encode(['error' => 'target_too_large', 'message' => 'zip is 6 bytes; the target allows 5'])));
+        $dir = $this->saveDir();
+
+        try {
+            $this->zip()->saveTo($dir);
+            $this->fail('no exception');
+        } catch (HandoffSaveFailedException $e) {
+            $this->assertStringContainsString('zip is 6 bytes; the target allows 5', $e->getMessage());
+        }
+        $this->assertFileDoesNotExist($dir.'/photos.zip');
+    }
+
+    public function test_save_failed_throws()
+    {
+        $this->mock->append(new Response(502, [], json_encode(['error' => 'save_failed', 'message' => 'open b: 404'])));
+        $dir = $this->saveDir();
+
+        try {
+            $this->zip()->saveTo($dir);
+            $this->fail('no exception');
+        } catch (HandoffSaveFailedException $e) {
+            $this->assertStringContainsString('open b: 404', $e->getMessage());
+        }
+        $this->assertFileDoesNotExist($dir.'/photos.zip');
+    }
+
+    public function test_save_unknown_field_falls_back_to_php()
+    {
+        $this->mock->append(new Response(422, [], json_encode(['error' => 'unknown_field', 'message' => 'json: unknown field "save"'])));
+        $dir = $this->saveDir();
+
+        $this->zip()->saveTo($dir);
+
+        $this->assertSavedWithPhp($dir);
+        $this->assertCount(1, $this->handler->reported);
+    }
+
+    public function test_save_to_stream_throws_not_supported()
+    {
+        $this->expectException(HandoffNotSupportedException::class);
+        $this->expectExceptionMessage("saveTo() to a stream can't be handed off");
+
+        $this->zip()->saveTo(new OutputStream(fopen('php://memory', 'w+')));
+    }
+
+    public function test_save_with_failed_cache_logs_warning()
+    {
+        $this->mock->append($this->saved(['cache' => ['status' => 'failed', 'error' => 'disk full']]));
+
+        $this->zip()->cache($this->saveDir().'/cache.zip')->saveTo($this->saveDir());
+
+        Log::shouldHaveReceived('warning')->with('zipstream: hand-off cache failed', ['id' => 'abc', 'error' => 'disk full']);
     }
 }
 

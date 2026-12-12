@@ -5,13 +5,16 @@ namespace STS\ZipStream\Handoff;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Exception\GuzzleException;
 use Illuminate\Support\Facades\Log;
+use Psr\Http\Message\StreamInterface;
 use STS\ZipStream\Builder;
+use STS\ZipStream\Contracts\FileContract;
 use STS\ZipStream\Contracts\HandoffDriver;
 use STS\ZipStream\Events\ZipHandedOff;
 use STS\ZipStream\Events\ZipHandoffComplete;
 use STS\ZipStream\Exceptions\HandoffNotConfiguredException;
 use STS\ZipStream\Exceptions\HandoffNotSupportedException;
 use STS\ZipStream\Exceptions\HandoffRefusedException;
+use STS\ZipStream\Exceptions\HandoffSaveFailedException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class Handoff
@@ -36,46 +39,20 @@ class Handoff
      */
     public static function respond(Builder $zip): ?StreamedResponse
     {
-        if (!config('zipstream.handoff.enabled')) {
-            return null;
-        }
-
-        $secret = self::secret();
-
-        if ($secret === '') {
-            throw new HandoffNotConfiguredException('Set APP_KEY or ZIPSTREAM_HANDOFF_SECRET to use handoff(), or set ZIPSTREAM_HANDOFF_ENABLED=false.');
-        }
-
-        $files = ListBuilder::files($zip);
-
-        if ($problems = ListBuilder::problems($zip, $files)) {
-            throw new HandoffNotSupportedException($problems);
-        }
-
-        $list = ListBuilder::build($zip, (string) config('zipstream.handoff.key'), self::callbackUrl(), $files);
-
-        if ($reason = ListBuilder::unsendable($list)) {
-            Log::warning('zipstream: zip cannot be handed off, streaming with PHP', ['reason' => $reason]);
-
+        if (!$request = self::prepare($zip, null, 'streaming')) {
             return null;
         }
 
         $driver = app(HandoffDriver::class);
 
-        $body = json_encode($list, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
-
         try {
-            $ticket = $driver->create($body, Signature::headers($secret, $body));
+            $ticket = $driver->create(...$request);
         } catch (ConnectException $e) {
             Log::warning('zipstream: hand-off server unreachable, streaming with PHP', ['error' => $e->getMessage()]);
 
             return null;
         } catch (HandoffRefusedException $e) {
-            if ($e->errorCode === 'size_unknown') {
-                Log::warning('zipstream: hand-off server could not find a file size, streaming with PHP', ['error' => $e->getMessage()]);
-            } else {
-                report($e);
-            }
+            self::refused($e, 'streaming');
 
             return null;
         } catch (GuzzleException $e) {
@@ -89,6 +66,89 @@ class Handoff
         event(new ZipHandedOff($zip, $ticket->id, $ticket->size));
 
         return $driver->respond($ticket, $zip);
+    }
+
+    /**
+     * Have the hand-off server write the zip to $output and return its size, or return
+     * null to save it with PHP. Once the server has the request, a failure throws:
+     * it may already be writing, so PHP mustn't write the same file.
+     */
+    public static function save(Builder $zip, FileContract|StreamInterface $output): ?int
+    {
+        if (!$request = self::prepare($zip, $output, 'saving')) {
+            return null;
+        }
+
+        try {
+            $ticket = app(HandoffDriver::class)->save(...$request);
+        } catch (ConnectException $e) {
+            // Guzzle reports a timeout as a failure to connect, but by then the server has the list.
+            if (($e->getHandlerContext()['errno'] ?? null) === CURLE_OPERATION_TIMEDOUT) {
+                throw new HandoffSaveFailedException("The hand-off server didn't finish saving the zip in time: {$e->getMessage()}", 0, $e);
+            }
+            Log::warning('zipstream: hand-off server unreachable, saving with PHP', ['error' => $e->getMessage()]);
+
+            return null;
+        } catch (HandoffRefusedException $e) {
+            if (in_array($e->errorCode, ['target_too_large', 'save_failed'], true)) {
+                throw new HandoffSaveFailedException($e->getMessage(), 0, $e);
+            }
+            self::refused($e, 'saving');
+
+            return null;
+        } catch (GuzzleException $e) {
+            throw new HandoffSaveFailedException("Lost the hand-off server while it saved the zip: {$e->getMessage()}", 0, $e);
+        }
+
+        event(new ZipHandedOff($zip, $ticket->id, $ticket->size));
+
+        self::complete($zip, $ticket->id, 'completed', $ticket->size, null, $ticket->cache);
+
+        return $ticket->size;
+    }
+
+    /**
+     * The signed request body and headers, or null when PHP should do the work.
+     */
+    protected static function prepare(Builder $zip, FileContract|StreamInterface|null $save, string $doing): ?array
+    {
+        if (!config('zipstream.handoff.enabled')) {
+            return null;
+        }
+
+        $secret = self::secret();
+
+        if ($secret === '') {
+            throw new HandoffNotConfiguredException('Set APP_KEY or ZIPSTREAM_HANDOFF_SECRET to use handoff(), or set ZIPSTREAM_HANDOFF_ENABLED=false.');
+        }
+
+        $files = ListBuilder::files($zip);
+
+        if ($problems = ListBuilder::problems($zip, $files, $save)) {
+            throw new HandoffNotSupportedException($problems);
+        }
+
+        // problems() has ruled out a save output that isn't a HandoffTarget.
+        $list = ListBuilder::build($zip, (string) config('zipstream.handoff.key'), self::callbackUrl(), $files, $save);
+
+        if ($reason = ListBuilder::unsendable($list)) {
+            Log::warning("zipstream: zip cannot be handed off, {$doing} with PHP", ['reason' => $reason]);
+
+            return null;
+        }
+
+        $body = json_encode($list, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+
+        return [$body, Signature::headers($secret, $body)];
+    }
+
+    protected static function refused(HandoffRefusedException $e, string $doing): void
+    {
+        if ($e->errorCode === 'size_unknown') {
+            Log::warning("zipstream: hand-off server could not find a file size, {$doing} with PHP", ['error' => $e->getMessage()]);
+        } else {
+            report($e);
+        }
     }
 
     /**

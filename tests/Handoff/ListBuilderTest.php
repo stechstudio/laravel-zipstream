@@ -264,13 +264,6 @@ class ListBuilderTest extends TestCase
 
         $this->assertSame(['d/', 'e/'], $list['directories']);
     }
-
-    public function test_save_to_refused_when_handed_off()
-    {
-        $this->expectException(HandoffNotSupportedException::class);
-
-        $this->zip()->saveTo(new OutputStream(fopen('php://memory', 'w+')));
-    }
 }
 
 class PlainFile extends File
