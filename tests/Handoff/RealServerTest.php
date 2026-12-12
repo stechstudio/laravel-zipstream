@@ -161,6 +161,17 @@ class RealServerTest extends TestCase
                 ->addRaw('r', 'a\\b:c*d?e"f<g>h|i.txt')
                 ->add(self::file('sp.txt', 'special'), 'dir|one/<two>/"three".txt')
                 ->addDirectory('x*y'), []],
+            // 65535 entries need the Zip64 end record, without a 4 GB file.
+            '65535 entries' => [function () {
+                // zipstream-php holds every entry in memory, about 240 MB here.
+                ini_set('memory_limit', '1G');
+                $zip = new Builder();
+                for ($i = 0; $i < 65535; $i++) {
+                    $zip->addRaw((string) $i, "f/{$i}.txt");
+                }
+
+                return $zip;
+            }, []],
             'url source' => [fn () => (new Builder())
                 ->add(self::$webBase.'/'.basename(self::file('web.txt', str_repeat('from the web ', 1000))), 'web.txt')
                 ->addRaw('local', 'local.txt'), []],
@@ -238,15 +249,12 @@ class RealServerTest extends TestCase
             $this->assertZipToolsAccept($label, $path);
         }
 
-        // libzip's CHECKCONS rejects zipstream-php's own Zip64 zips, so hold the server to PHP's result.
-        $php = new ZipArchive();
-        $phpCheck = $php->open($phpPath, ZipArchive::CHECKCONS);
+        // Some libzip versions reject zipstream-php's own Zip64 zips under CHECKCONS, but the server's must pass.
         $server = new ZipArchive();
-        $this->assertSame($phpCheck, $server->open($serverPath, ZipArchive::CHECKCONS), 'server zip and PHP zip differ under CHECKCONS');
-
-        if ($phpCheck !== true) {
+        $this->assertTrue($server->open($serverPath, ZipArchive::CHECKCONS), 'libzip '.ZipArchive::LIBZIP_VERSION.' rejects the server zip under CHECKCONS');
+        $php = new ZipArchive();
+        if ($php->open($phpPath, ZipArchive::CHECKCONS) !== true) {
             $this->assertTrue($php->open($phpPath));
-            $this->assertTrue($server->open($serverPath));
         }
 
         $this->assertSame($php->numFiles, $server->numFiles);
