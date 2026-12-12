@@ -197,7 +197,7 @@ class HandoffCheckTest extends TestCase
         $this->artisan('zipstream:handoff-check')
             ->expectsOutputToContain("nginx couldn't open the socket")
             ->expectsOutputToContain("owner {$owner}, group {$group}, mode 0660")
-            ->expectsOutputToContain('Check which user nginx runs as')
+            ->expectsOutputToContain('set ZIPSTREAM_HANDOFF_SOCKET_MODE, then run php artisan zipstream:reload.')
             ->doesntExpectOutputToContain('enter')
             ->assertExitCode(1);
     }

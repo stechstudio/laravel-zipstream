@@ -103,7 +103,7 @@ class HandoffCheckCommand extends Command
 
         $lines = [
             sprintf('The socket %s has %s.', $socket, $this->ownership($socket)),
-            'Check which user nginx runs as: it has to be the owner, or in the group with the mode allowing it (0660), or set ZIPSTREAM_HANDOFF_SOCKET_MODE.',
+            'Check which user nginx runs as: it has to be the owner, or in the group with the mode allowing it (0660), or set ZIPSTREAM_HANDOFF_SOCKET_MODE, then run php artisan zipstream:reload.',
         ];
 
         if ($folder = $this->closedFolder(dirname($socket))) {
