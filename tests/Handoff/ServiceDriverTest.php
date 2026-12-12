@@ -233,4 +233,50 @@ class ServiceDriverTest extends TestCase
             $this->assertStringStartsWith("Can't connect to the hand-off service at https://zips.test: cURL error 7", $e->getMessage());
         }
     }
+    public function test_a_redirect_is_a_refusal_that_names_the_target()
+    {
+        $this->mock->append(new Response(301, ['Location' => 'https://zips.test/zips']));
+
+        try {
+            $this->driver()->create('{}', []);
+            $this->fail('no exception');
+        } catch (HandoffRefusedException $e) {
+            $this->assertSame(301, $e->status);
+            $this->assertStringContainsString('redirected to https://zips.test/zips', $e->getMessage());
+            $this->assertStringContainsString('ZIPSTREAM_HANDOFF_URL', $e->getMessage());
+        }
+        $this->assertCount(1, $this->history);
+        $this->assertFalse($this->history[0]['options']['allow_redirects']);
+    }
+
+    public function test_health_that_is_not_the_server_is_unavailable()
+    {
+        $this->mock->append(new Response(502, [], '<html>Bad Gateway</html>'), new Response(200, [], '<html>Welcome</html>'));
+
+        foreach (['502', '200'] as $status) {
+            try {
+                $this->driver()->health();
+                $this->fail("no exception for {$status}");
+            } catch (HandoffUnavailableException $e) {
+                $this->assertFalse($e->misconfigured);
+                $this->assertStringContainsString("https://zips.test answered {$status}", $e->getMessage());
+            }
+        }
+    }
+
+    // Handoff::save reads size_upload to tell a lost reply from a failed connect, so PHP never writes the file twice.
+    public function test_connect_failure_after_sending_keeps_its_context()
+    {
+        if (!method_exists(ConnectException::class, 'getHandlerContext')) {
+            $this->markTestSkipped('Guzzle 8 raises a NetworkException after sending instead.');
+        }
+        $this->mock->append(new ConnectException('cURL error 28: Operation timed out', new Request('POST', 'https://zips.test/zips'), null, ['errno' => 28, 'size_upload' => 512.0]));
+
+        try {
+            $this->driver()->save('{}', []);
+            $this->fail('no exception');
+        } catch (ConnectException $e) {
+            $this->assertSame(512.0, $e->getHandlerContext()['size_upload']);
+        }
+    }
 }

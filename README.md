@@ -406,7 +406,7 @@ The setup above needs the server on the app's box and a block in the site's ngin
 
     ```bash
     ZIPSTREAM_HANDOFF_DRIVER=service
-    ZIPSTREAM_HANDOFF_URL=https://zips.example.com
+    ZIPSTREAM_HANDOFF_URL=https://zips.example.com   # https in production; http is for local tests
     ZIPSTREAM_HANDOFF_KEY=myapp      # this app's key in the service's config.json
     ZIPSTREAM_HANDOFF_SECRET=...     # this app's secret there
     ```
@@ -423,9 +423,11 @@ The setup above needs the server on the app's box and a block in the site's ngin
 
 The service holds no S3 keys and can't read the app's files. It gets presigned URLs, so every file must be on S3 or another URL. A local file, or a cache or save to a local path, throws a `HandoffNotSupportedException`. The service won't fetch from loopback or private addresses, so a URL in a zip can't reach the service's own network.
 
+Start a download with a link, a form or `window.location`. The app redirects the browser to the service, on another site, so a download made with `fetch` or XHR can't follow it.
+
 If the app runs on more than one instance, use a shared cache store, such as Redis or the database. The callback that reports a finished download can reach any instance, and it reads the zip's snapshot from the cache.
 
-If the service is down, or the nginx in front of it answers 502, 503 or 504, the package logs a warning and PHP streams the zip. A DNS or certificate error also goes to your exception handler, since it won't fix itself. `zipstream:install`, `serve`, `reload` and `status` are for the local driver and don't run with the service driver.
+If the service is down, or the nginx in front of it answers 502, 503 or 504, the package logs a warning and PHP streams the zip. `saveTo()` falls back the same way, except on a 504 or a connection lost after the app sent the list: the service may still be writing, so it throws a `HandoffSaveFailedException`. A DNS or certificate error also goes to your exception handler, since it won't fix itself. `zipstream:install`, `serve`, `reload` and `status` are for the local driver and don't run with the service driver.
 
 ### Cache and save
 

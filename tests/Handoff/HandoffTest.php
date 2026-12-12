@@ -370,6 +370,23 @@ class HandoffTest extends TestCase
         $this->zip()->response();
     }
 
+    public function test_service_url_needs_a_scheme_and_host()
+    {
+        $this->useService();
+
+        foreach (['zips.example.com', 'ftp://zips.example.com', 'https://'] as $url) {
+            config(['zipstream.handoff.service.url' => $url]);
+
+            try {
+                $this->zip()->response();
+                $this->fail("{$url} was accepted");
+            } catch (HandoffNotConfiguredException $e) {
+                $this->assertStringContainsString('must be a full URL', $e->getMessage());
+            }
+        }
+        $this->assertCount(0, $this->history);
+    }
+
     public function test_service_needs_a_url()
     {
         $this->useService();

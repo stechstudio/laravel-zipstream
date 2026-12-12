@@ -36,6 +36,27 @@ class Handoff
     }
 
     /**
+     * What's wrong with the service driver's settings, or null.
+     */
+    public static function serviceConfigProblem(): ?string
+    {
+        $url = (string) config('zipstream.handoff.service.url');
+
+        // A secret derived from APP_KEY would differ per app, and the service needs to know it.
+        if ($url === '' || (string) config('zipstream.handoff.secret') === '') {
+            return 'The service hand-off driver needs ZIPSTREAM_HANDOFF_URL and ZIPSTREAM_HANDOFF_SECRET.';
+        }
+
+        $parts = parse_url($url) ?: [];
+
+        if (!in_array($parts['scheme'] ?? null, ['http', 'https'], true) || empty($parts['host'])) {
+            return "ZIPSTREAM_HANDOFF_URL must be a full URL such as https://zips.example.com, not {$url}.";
+        }
+
+        return null;
+    }
+
+    /**
      * Pass the download to the hand-off server, or return null to stream it with PHP.
      */
     public static function respond(Builder $zip): ?StreamedResponse
@@ -127,11 +148,8 @@ class Handoff
             return null;
         }
 
-        if (config('zipstream.handoff.driver') === 'service') {
-            // A secret derived from APP_KEY would differ per app, and the service needs to know it.
-            if ((string) config('zipstream.handoff.secret') === '' || (string) config('zipstream.handoff.service.url') === '') {
-                throw new HandoffNotConfiguredException('The service hand-off driver needs ZIPSTREAM_HANDOFF_URL and ZIPSTREAM_HANDOFF_SECRET. Set both, or set ZIPSTREAM_HANDOFF_ENABLED=false.');
-            }
+        if (config('zipstream.handoff.driver') === 'service' && $problem = self::serviceConfigProblem()) {
+            throw new HandoffNotConfiguredException("{$problem} Or set ZIPSTREAM_HANDOFF_ENABLED=false.");
         }
 
         $secret = self::secret();

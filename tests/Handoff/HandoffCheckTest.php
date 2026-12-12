@@ -265,7 +265,7 @@ class HandoffCheckTest extends TestCase
         config(['zipstream.handoff.service.url' => null]);
 
         $this->artisan('zipstream:handoff-check')
-            ->expectsOutputToContain('Config: the service driver needs two settings')
+            ->expectsOutputToContain("Config: the service driver isn't set up")
             ->expectsOutputToContain('ZIPSTREAM_HANDOFF_URL')
             ->assertExitCode(1);
 
@@ -362,6 +362,28 @@ class HandoffCheckTest extends TestCase
 
         $this->artisan('zipstream:handoff-check')
             ->expectsOutputToContain('404')
+            ->assertExitCode(1);
+    }
+    public function test_service_url_without_a_scheme()
+    {
+        $this->useService();
+        config(['zipstream.handoff.service.url' => 'zips.test']);
+
+        $this->artisan('zipstream:handoff-check')
+            ->expectsOutputToContain('must be a full URL')
+            ->assertExitCode(1);
+
+        $this->assertCount(0, $this->history);
+    }
+
+    public function test_service_daemon_down_behind_nginx()
+    {
+        $this->useService();
+        $this->mock->append(new Response(502, [], '<html>Bad Gateway</html>'));
+
+        $this->artisan('zipstream:handoff-check')
+            ->expectsOutputToContain("Server: can't reach https://zips.test")
+            ->expectsOutputToContain('answered 502')
             ->assertExitCode(1);
     }
 }

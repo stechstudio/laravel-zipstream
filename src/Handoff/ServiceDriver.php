@@ -8,6 +8,7 @@ use GuzzleHttp\Exception\GuzzleException;
 use Psr\Http\Message\ResponseInterface;
 use STS\ZipStream\Builder;
 use STS\ZipStream\Contracts\HandoffDriver;
+use STS\ZipStream\Exceptions\HandoffRefusedException;
 use STS\ZipStream\Exceptions\HandoffSaveFailedException;
 use STS\ZipStream\Exceptions\HandoffUnavailableException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -51,6 +52,11 @@ class ServiceDriver implements HandoffDriver
             throw $this->classify($e);
         }
 
+        // Following a redirect would replay the signed list, or turn the POST into a GET.
+        if ($this->redirected($response)) {
+            throw new HandoffRefusedException($response->getStatusCode(), null, "the service URL redirected to {$response->getHeaderLine('Location')}; set ZIPSTREAM_HANDOFF_URL to it");
+        }
+
         if ($this->fromProxy($response)) {
             $status = $response->getStatusCode();
 
@@ -73,7 +79,16 @@ class ServiceDriver implements HandoffDriver
             throw $this->classify($e);
         }
 
-        return (array) json_decode((string) $response->getBody(), true);
+        $status = $response->getStatusCode();
+        $health = json_decode((string) $response->getBody(), true);
+
+        if ($status !== 200 || !is_array($health) || !isset($health['versions'])) {
+            $where = $this->redirected($response) ? " (a redirect to {$response->getHeaderLine('Location')})" : '';
+
+            throw new HandoffUnavailableException("The hand-off service at {$this->url()} answered {$status}{$where}, not a zipstream server's health reply.");
+        }
+
+        return $health;
     }
 
     public function respond(Ticket $ticket, Builder $zip): StreamedResponse
@@ -81,6 +96,11 @@ class ServiceDriver implements HandoffDriver
         return new StreamedResponse(fn () => null, 302, [
             'Location' => $this->url().'/zips/'.$ticket->id,
         ]);
+    }
+
+    protected function redirected(ResponseInterface $response): bool
+    {
+        return $response->getStatusCode() >= 300 && $response->getStatusCode() < 400;
     }
 
     /**
@@ -123,6 +143,7 @@ class ServiceDriver implements HandoffDriver
             'connect_timeout' => config('zipstream.handoff.timeout'),
             'timeout' => config('zipstream.handoff.reply_timeout'),
             'http_errors' => false,
+            'allow_redirects' => false,
         ];
     }
 }

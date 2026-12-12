@@ -100,9 +100,10 @@ class HandoffCheckCommand extends Command
     {
         $url = rtrim((string) config('zipstream.handoff.service.url'), '/');
 
-        if ($url === '' || (string) config('zipstream.handoff.secret') === '') {
-            return $this->failed('Config: the service driver needs two settings.', [
-                'Set ZIPSTREAM_HANDOFF_URL to the service address, and ZIPSTREAM_HANDOFF_SECRET to this app\'s secret in the service\'s config.json.',
+        if ($problem = Handoff::serviceConfigProblem()) {
+            return $this->failed('Config: the service driver isn\'t set up.', [
+                $problem,
+                'ZIPSTREAM_HANDOFF_SECRET is this app\'s secret in the service\'s config.json.',
             ]);
         }
 
