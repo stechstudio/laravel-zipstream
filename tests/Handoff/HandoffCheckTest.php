@@ -229,4 +229,161 @@ class HandoffCheckTest extends TestCase
             ->expectsOutputToContain("nginx also has to enter {$path}/locked, which has owner {$owner}, group {$group}, mode 0700.")
             ->assertExitCode(1);
     }
+    protected function useService(): void
+    {
+        config(['zipstream.handoff.driver' => 'service', 'zipstream.handoff.service.url' => 'https://zips.test']);
+    }
+
+    protected function serviceHealthy(string $build = \STS\ZipStream\Handoff\Server::VERSION): Response
+    {
+        return new Response(200, [], json_encode(['versions' => [1], 'build' => $build]));
+    }
+
+    public function test_service_passes()
+    {
+        $this->useService();
+        $this->mock->append(
+            $this->serviceHealthy(),
+            new Response(302, ['Location' => 'https://zips.test/zips/abc']),
+            new Response(200, ['X-Zipstream-Server' => '1.2.0'], 'PK'),
+        );
+
+        $this->artisan('zipstream:handoff-check')
+            ->expectsOutputToContain('https://zips.test')
+            ->doesntExpectOutputToContain('not installed')
+            ->assertExitCode(0);
+
+        $this->assertSame('https://zips.test/health', (string) $this->history[0]['request']->getUri());
+        $this->assertSame('/_zipstream-check', $this->history[1]['request']->getUri()->getPath());
+        $this->assertFalse($this->history[1]['options']['allow_redirects']);
+        $this->assertSame('https://zips.test/zips/abc', (string) $this->history[2]['request']->getUri());
+    }
+
+    public function test_service_needs_a_url()
+    {
+        $this->useService();
+        config(['zipstream.handoff.service.url' => null]);
+
+        $this->artisan('zipstream:handoff-check')
+            ->expectsOutputToContain("Config: the service driver isn't set up")
+            ->expectsOutputToContain('ZIPSTREAM_HANDOFF_URL')
+            ->assertExitCode(1);
+
+        $this->assertCount(0, $this->history);
+    }
+
+    public function test_service_needs_an_explicit_secret()
+    {
+        $this->useService();
+        config(['zipstream.handoff.secret' => null]);
+
+        $this->artisan('zipstream:handoff-check')
+            ->expectsOutputToContain('ZIPSTREAM_HANDOFF_SECRET')
+            ->assertExitCode(1);
+    }
+
+    public function test_service_unreachable()
+    {
+        $this->useService();
+        $this->mock->append(new ConnectException('cURL error 7: Failed to connect', new Request('GET', '/health')));
+
+        $this->artisan('zipstream:handoff-check')
+            ->expectsOutputToContain("Server: can't reach https://zips.test")
+            ->assertExitCode(1);
+    }
+
+    public function test_service_misconfigured_tls()
+    {
+        $this->useService();
+        $this->mock->append(new ConnectException('cURL error 60: SSL certificate problem', new Request('GET', '/health')));
+
+        $this->artisan('zipstream:handoff-check')
+            ->expectsOutputToContain("Server: can't reach https://zips.test")
+            ->expectsOutputToContain('cURL error 60')
+            ->assertExitCode(1);
+    }
+
+    public function test_service_without_version_1()
+    {
+        $this->useService();
+        $this->mock->append(new Response(200, [], json_encode(['versions' => [2], 'build' => '9.0.0'])));
+
+        $this->artisan('zipstream:handoff-check')
+            ->expectsOutputToContain('version 1')
+            ->assertExitCode(1);
+    }
+
+    public function test_service_build_mismatch_warns()
+    {
+        $this->useService();
+        $this->mock->append(
+            $this->serviceHealthy('0.9.0'),
+            new Response(302, ['Location' => 'https://zips.test/zips/abc']),
+            new Response(200, ['X-Zipstream-Server' => '0.9.0'], 'PK'),
+        );
+
+        $this->artisan('zipstream:handoff-check')
+            ->expectsOutputToContain('0.9.0')
+            ->expectsOutputToContain(\STS\ZipStream\Handoff\Server::VERSION)
+            ->assertExitCode(0);
+    }
+
+    public function test_service_check_streamed_from_php()
+    {
+        $this->useService();
+        $this->mock->append($this->serviceHealthy(), new Response(200, [], 'PK'));
+
+        $this->artisan('zipstream:handoff-check')
+            ->expectsOutputToContain('the zip streamed from PHP')
+            ->expectsOutputToContain('answered 200 instead of redirecting')
+            ->assertExitCode(1);
+    }
+
+    public function test_service_redirect_to_another_host()
+    {
+        $this->useService();
+        $this->mock->append($this->serviceHealthy(), new Response(302, ['Location' => 'https://elsewhere.test/zips/abc']));
+
+        $this->artisan('zipstream:handoff-check')
+            ->expectsOutputToContain('elsewhere.test')
+            ->assertExitCode(1);
+
+        $this->assertCount(2, $this->history);
+    }
+
+    public function test_service_download_not_from_the_server()
+    {
+        $this->useService();
+        $this->mock->append(
+            $this->serviceHealthy(),
+            new Response(302, ['Location' => 'https://zips.test/zips/abc']),
+            new Response(404, [], 'not found'),
+        );
+
+        $this->artisan('zipstream:handoff-check')
+            ->expectsOutputToContain('404')
+            ->assertExitCode(1);
+    }
+    public function test_service_url_without_a_scheme()
+    {
+        $this->useService();
+        config(['zipstream.handoff.service.url' => 'zips.test']);
+
+        $this->artisan('zipstream:handoff-check')
+            ->expectsOutputToContain('must be a full URL')
+            ->assertExitCode(1);
+
+        $this->assertCount(0, $this->history);
+    }
+
+    public function test_service_daemon_down_behind_nginx()
+    {
+        $this->useService();
+        $this->mock->append(new Response(502, [], '<html>Bad Gateway</html>'));
+
+        $this->artisan('zipstream:handoff-check')
+            ->expectsOutputToContain("Server: can't reach https://zips.test")
+            ->expectsOutputToContain('answered 502')
+            ->assertExitCode(1);
+    }
 }

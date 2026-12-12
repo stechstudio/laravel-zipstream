@@ -23,6 +23,7 @@ use STS\ZipStream\Builder;
 use STS\ZipStream\Events\ZipHandedOff;
 use STS\ZipStream\Events\ZipHandoffComplete;
 use STS\ZipStream\Exceptions\HandoffSaveFailedException;
+use STS\ZipStream\Exceptions\HandoffUnavailableException;
 use STS\ZipStream\OutputStream;
 use STS\ZipStream\Exceptions\HandoffNotConfiguredException;
 use STS\ZipStream\Exceptions\HandoffNotSupportedException;
@@ -273,6 +274,126 @@ class HandoffTest extends TestCase
 
         $this->expectException(HandoffNotConfiguredException::class);
         $this->expectExceptionMessage('APP_KEY');
+
+        $this->zip()->response();
+    }
+
+    protected function useService(): void
+    {
+        config(['zipstream.handoff.driver' => 'service', 'zipstream.handoff.service.url' => 'https://zips.test']);
+    }
+
+    public function test_service_redirects_to_the_service()
+    {
+        $this->useService();
+        $this->mock->append($this->created());
+
+        $response = $this->zip()->response();
+
+        $this->assertSame(302, $response->getStatusCode());
+        $this->assertSame('https://zips.test/zips/abc', $response->headers->get('Location'));
+        $this->assertSame('photos.zip', Cache::get('zipstream:handoff:abc')['name']);
+        Event::assertDispatched(ZipHandedOff::class);
+    }
+
+    public function test_service_unavailable_warns_and_streams_with_php()
+    {
+        $this->useService();
+        $this->mock->append(new Response(502, [], '<html>Bad Gateway</html>'));
+
+        $this->assertStreamsWithPhp($this->zip()->response());
+
+        Log::shouldHaveReceived('warning')->once()->withArgs(fn ($message, $context) => str_contains($context['error'], '502'));
+        $this->assertCount(0, $this->handler->reported);
+        Event::assertNotDispatched(ZipHandedOff::class);
+    }
+
+    public function test_service_misconfigured_reports_and_streams_with_php()
+    {
+        $this->useService();
+        $this->mock->append(new ConnectException('cURL error 6: Could not resolve host: zips.test', new Request('POST', '/zips')));
+
+        $this->assertStreamsWithPhp($this->zip()->response());
+
+        $this->assertCount(1, $this->handler->reported);
+        $this->assertStringContainsString('cURL error 6', $this->handler->reported[0]->getMessage());
+        Log::shouldNotHaveReceived('warning');
+    }
+
+    // The service driver refuses local targets, so a fake driver stands in to reach the catch.
+    protected function driverThrowing(Throwable $e): void
+    {
+        $this->app->instance(HandoffDriver::class, new class($e) extends \STS\ZipStream\Handoff\LocalDriver {
+            public function __construct(protected Throwable $e)
+            {
+            }
+
+            public function save(string $body, array $headers): \STS\ZipStream\Handoff\Ticket
+            {
+                throw $this->e;
+            }
+        });
+    }
+
+    public function test_service_save_unavailable_saves_with_php()
+    {
+        $this->driverThrowing(new HandoffUnavailableException('The hand-off service at https://zips.test answered 503'));
+        $dir = $this->saveDir();
+
+        $this->zip()->saveTo($dir);
+
+        $this->assertSavedWithPhp($dir);
+        Log::shouldHaveReceived('warning')->once();
+        $this->assertCount(0, $this->handler->reported);
+    }
+
+    public function test_service_save_misconfigured_reports_and_saves_with_php()
+    {
+        $this->driverThrowing(new HandoffUnavailableException('cURL error 60: SSL certificate problem', true));
+        $dir = $this->saveDir();
+
+        $this->zip()->saveTo($dir);
+
+        $this->assertSavedWithPhp($dir);
+        $this->assertCount(1, $this->handler->reported);
+        Log::shouldNotHaveReceived('warning');
+    }
+
+    public function test_service_needs_an_explicit_secret()
+    {
+        $this->useService();
+        config(['zipstream.handoff.secret' => null, 'app.key' => 'base64:'.base64_encode(str_repeat('a', 32))]);
+
+        $this->expectException(HandoffNotConfiguredException::class);
+        $this->expectExceptionMessage('ZIPSTREAM_HANDOFF_SECRET');
+
+        $this->zip()->response();
+    }
+
+    public function test_service_url_needs_a_scheme_and_host()
+    {
+        $this->useService();
+
+        foreach (['zips.example.com', 'ftp://zips.example.com', 'https://'] as $url) {
+            config(['zipstream.handoff.service.url' => $url]);
+
+            try {
+                $this->zip()->response();
+                $this->fail("{$url} was accepted");
+            } catch (HandoffNotConfiguredException $e) {
+                $this->assertStringContainsString('must be a full URL', $e->getMessage());
+            }
+        }
+        $this->assertCount(0, $this->history);
+    }
+
+    public function test_service_needs_a_url()
+    {
+        $this->useService();
+        config(['zipstream.handoff.service.url' => null]);
+
+        $this->expectException(HandoffNotConfiguredException::class);
+        $this->expectExceptionMessage('ZIPSTREAM_HANDOFF_URL');
 
         $this->zip()->response();
     }

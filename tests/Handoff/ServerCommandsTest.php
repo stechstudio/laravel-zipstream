@@ -60,6 +60,19 @@ class ServerCommandsTest extends TestCase
         ];
     }
 
+    public function test_local_commands_refuse_the_service_driver()
+    {
+        config(['zipstream.handoff.driver' => 'service', 'zipstream.handoff.service.url' => 'https://zips.test']);
+
+        foreach (['zipstream:install', 'zipstream:serve', 'zipstream:reload', 'zipstream:status'] as $command) {
+            $this->artisan($command)
+                ->expectsOutputToContain('the service driver uses a server on another box')
+                ->assertExitCode(1);
+        }
+
+        $this->assertDirectoryDoesNotExist($this->tmp.'/zipstream');
+    }
+
     public function test_serve_replaces_php_with_the_current_link()
     {
         $this->installed();

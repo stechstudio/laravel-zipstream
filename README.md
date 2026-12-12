@@ -327,7 +327,7 @@ Your custom type will be checked before the built-in types, so you can even over
 
 ## Hand off downloads to zipstream-server
 
-A big zip can keep a PHP worker busy for minutes. Call `handoff()` and the package sends the file list to [zipstream-server](https://github.com/stechstudio/zipstream-server), a small Go server on the same box. nginx then streams the zip from that server, and the PHP worker is free in milliseconds. The server reads S3, URL and local files directly, using about a third of the CPU and under 1 MB of memory per download.
+A big zip can keep a PHP worker busy for minutes. Call `handoff()` and the package sends the file list to [zipstream-server](https://github.com/stechstudio/zipstream-server), a small Go server. nginx then streams the zip from that server, and the PHP worker is free in milliseconds. The server runs on the app's box, or on a box of its own for hosts like Laravel Cloud where you can't change nginx (see [Run the server on its own box](#run-the-server-on-its-own-box)). The server reads S3, URL and local files directly, using about a third of the CPU and under 1 MB of memory per download.
 
 ```php
 return Zip::create('photos.zip', $files)
@@ -396,6 +396,39 @@ A reload doesn't drop anything. The server starts a new worker on the same socke
 
 Stopping or restarting the daemon doesn't cut off downloads either. The server stops taking new ones at once, and the downloads in progress run to the end. So a deploy that restarts every daemon on the site, as Forge and Vito can, is safe. The old server's last log lines go missing, because the daemon manager stops reading its output, but its downloads and callbacks finish. `zipstream:status` counts the downloads older servers are still finishing.
 
+### Run the server on its own box
+
+The setup above needs the server on the app's box and a block in the site's nginx config. Where you can't change nginx, as on Laravel Cloud, run the server on a box of its own and use the service driver. The app redirects the customer to the service, and the service streams the zip.
+
+1. Set up the service box with zipstream-server's [service mode guide](https://github.com/stechstudio/zipstream-server#service-mode). One service can serve many apps. Give each app its own key and secret in the service's `config.json`.
+
+2. Set these in the app's environment:
+
+    ```bash
+    ZIPSTREAM_HANDOFF_DRIVER=service
+    ZIPSTREAM_HANDOFF_URL=https://zips.example.com   # https in production; http is for local tests
+    ZIPSTREAM_HANDOFF_KEY=myapp      # this app's key in the service's config.json
+    ZIPSTREAM_HANDOFF_SECRET=...     # this app's secret there
+    ```
+
+    The service driver doesn't derive a secret from `APP_KEY`, so set one.
+
+3. Check the whole path:
+
+    ```bash
+    php artisan zipstream:handoff-check
+    ```
+
+    It checks that the service answers, that the app redirects to it, and that the service sends the zip.
+
+The service holds no S3 keys and can't read the app's files. It gets presigned URLs, so every file must be on S3 or another URL. A local file, or a cache or save to a local path, throws a `HandoffNotSupportedException`. The service won't fetch from loopback or private addresses, so a URL in a zip can't reach the service's own network.
+
+Start a download with a link, a form or `window.location`. The app redirects the browser to the service, on another site, so a download made with `fetch` or XHR can't follow it.
+
+If the app runs on more than one instance, use a shared cache store, such as Redis or the database. The callback that reports a finished download can reach any instance, and it reads the zip's snapshot from the cache.
+
+If the service is down, or the nginx in front of it answers 502, 503 or 504, the package logs a warning and PHP streams the zip. `saveTo()` falls back the same way, except on a 504 or a connection lost after the app sent the list: the service may still be writing, so it throws a `HandoffSaveFailedException`. A DNS or certificate error also goes to your exception handler, since it won't fix itself. `zipstream:install`, `serve`, `reload` and `status` are for the local driver and don't run with the service driver.
+
 ### Cache and save
 
 `cache()`, `cacheToDisk()`, `saveTo()` and `saveToDisk()` work with `handoff()`. The server writes the zip to the local file or S3 object itself.
@@ -412,7 +445,7 @@ $size = Zip::create('photos.zip', $files)->handoff()->saveToDisk('s3', 'exports'
 
 - A cache finishes even if the customer disconnects, so the next request can use it. If writing the cache fails, the download carries on, the package logs a warning, and `ZipHandoffComplete` reports it.
 - `saveTo()` waits until the server has written the zip, with no time limit. Set `save_timeout` in the `handoff` config to cap the wait. If the server can't be reached, PHP saves the zip itself. If the server took the zip and then failed or ran out of time, `saveTo()` throws a `HandoffSaveFailedException` rather than write the file a second time.
-- Local files must be inside `allowed_roots`. The server writes to a temporary file next to the target and renames it when done, so no one reads half a zip.
+- Local files must be inside `allowed_roots`, and the service driver can't write them at all. The server writes to a temporary file next to the target and renames it when done, so no one reads half a zip.
 
 ### What can't be handed off
 
@@ -423,6 +456,7 @@ $size = Zip::create('photos.zip', $files)->handoff()->saveToDisk('s3', 'exports'
 - deflate compression, in config or on a file
 - a custom file type that doesn't implement `STS\ZipStream\Contracts\HandoffSource`
 - more than 1 MB of raw data from `addRaw()`
+- with the service driver, a local file, or a cache or save to a local path
 
 A custom file type opts in by returning its source from `toHandoffSource()`: one of `['url' => ...]`, `['path' => ...]` or `['data' => ...]`. To cache or save to it, it returns its target from `toHandoffTarget()`: `['path' => ...]`, or `['url' => ..., 'headers' => [...], 'max_size' => ...]` for an HTTP PUT.
 

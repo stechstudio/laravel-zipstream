@@ -61,6 +61,14 @@ class ListBuilder
             }
         }
 
+        if (self::service()) {
+            foreach ($files as $entry) {
+                if (isset($entry['path'])) {
+                    $problems[] = "{$entry['name']} is a local file, which the service driver can't read; store it on S3 or another URL source";
+                }
+            }
+        }
+
         $data = array_sum(array_map(fn (array $entry) => strlen(base64_decode($entry['data'] ?? '')), $files));
 
         if ($data > self::MAX_DATA) {
@@ -122,7 +130,19 @@ class ListBuilder
             return "{$method} to {$output->getSource()} needs S3 credentials to presign the upload";
         }
 
+        if (self::service() && isset($output->toHandoffTarget()['path'])) {
+            return "{$method} to {$output->getSource()} is a local file, which the service driver can't write; use an S3 disk";
+        }
+
         return null;
+    }
+
+    /**
+     * The service driver's server runs on another box, so it can't reach this one's files.
+     */
+    protected static function service(): bool
+    {
+        return config('zipstream.handoff.driver') === 'service';
     }
 
     /**

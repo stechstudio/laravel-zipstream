@@ -1,0 +1,149 @@
+<?php
+
+namespace STS\ZipStream\Handoff;
+
+use GuzzleHttp\ClientInterface;
+use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Exception\GuzzleException;
+use Psr\Http\Message\ResponseInterface;
+use STS\ZipStream\Builder;
+use STS\ZipStream\Contracts\HandoffDriver;
+use STS\ZipStream\Exceptions\HandoffRefusedException;
+use STS\ZipStream\Exceptions\HandoffSaveFailedException;
+use STS\ZipStream\Exceptions\HandoffUnavailableException;
+use Symfony\Component\HttpFoundation\StreamedResponse;
+
+/**
+ * A zipstream server on another box, reached over HTTPS. The visitor is redirected to it.
+ */
+class ServiceDriver implements HandoffDriver
+{
+    use ParsesReplies;
+
+    /**
+     * curl errors that mean DNS or TLS is wrong: a setup problem worth reporting, not a blip.
+     * 6 can't resolve host, 35 TLS handshake, 51/60/83/90/91 certificate checks,
+     * 58 client certificate, 77 CA bundle.
+     */
+    protected const MISCONFIGURED = [6, 35, 51, 58, 60, 77, 83, 90, 91];
+
+    public function __construct(protected ClientInterface $http)
+    {
+    }
+
+    public function create(string $body, array $headers): Ticket
+    {
+        return $this->post($body, $headers, $this->options(), false);
+    }
+
+    public function save(string $body, array $headers): Ticket
+    {
+        return $this->post($body, $headers, ['timeout' => config('zipstream.handoff.save_timeout') ?? 0] + $this->options(), true);
+    }
+
+    protected function post(string $body, array $headers, array $options, bool $saving): Ticket
+    {
+        try {
+            $response = $this->http->request('POST', $this->url().'/zips', $options + [
+                'body' => $body,
+                'headers' => $headers + ['Content-Type' => 'application/json'],
+            ]);
+        } catch (GuzzleException $e) {
+            throw $this->classify($e);
+        }
+
+        // Following a redirect would replay the signed list, or turn the POST into a GET.
+        if ($this->redirected($response)) {
+            throw new HandoffRefusedException($response->getStatusCode(), null, "the service URL redirected to {$response->getHeaderLine('Location')}; set ZIPSTREAM_HANDOFF_URL to it");
+        }
+
+        if ($this->fromProxy($response)) {
+            $status = $response->getStatusCode();
+
+            // A 504 on save means nginx gave up waiting, but the server may still be writing.
+            if ($saving && $status === 504) {
+                throw new HandoffSaveFailedException("The hand-off service at {$this->url()} timed out (504) while saving the zip. It may still be writing it.");
+            }
+
+            throw new HandoffUnavailableException("The hand-off service at {$this->url()} answered {$status}.");
+        }
+
+        return $this->ticket($response);
+    }
+
+    public function health(): array
+    {
+        try {
+            $response = $this->http->request('GET', $this->url().'/health', ['timeout' => 5] + $this->options());
+        } catch (GuzzleException $e) {
+            throw $this->classify($e);
+        }
+
+        $status = $response->getStatusCode();
+        $health = json_decode((string) $response->getBody(), true);
+
+        if ($status !== 200 || !is_array($health) || !isset($health['versions'])) {
+            $where = $this->redirected($response) ? " (a redirect to {$response->getHeaderLine('Location')})" : '';
+
+            throw new HandoffUnavailableException("The hand-off service at {$this->url()} answered {$status}{$where}, not a zipstream server's health reply.");
+        }
+
+        return $health;
+    }
+
+    public function respond(Ticket $ticket, Builder $zip): StreamedResponse
+    {
+        return new StreamedResponse(fn () => null, 302, [
+            'Location' => $this->url().'/zips/'.$ticket->id,
+        ]);
+    }
+
+    protected function redirected(ResponseInterface $response): bool
+    {
+        return $response->getStatusCode() >= 300 && $response->getStatusCode() < 400;
+    }
+
+    /**
+     * A 502, 503 or 504 that the server itself didn't write: nginx couldn't reach it.
+     */
+    protected function fromProxy(ResponseInterface $response): bool
+    {
+        if (!in_array($response->getStatusCode(), [502, 503, 504], true)) {
+            return false;
+        }
+        $reply = json_decode((string) $response->getBody(), true);
+
+        return !is_array($reply) || !isset($reply['error']);
+    }
+
+    /**
+     * Read the curl error number from the message, which both Guzzle 7 and 8 include.
+     */
+    protected function classify(GuzzleException $e): \Throwable
+    {
+        if (preg_match('/cURL error (\d+):/', $e->getMessage(), $m) && in_array((int) $m[1], self::MISCONFIGURED, true)) {
+            return new HandoffUnavailableException("Can't reach the hand-off service at {$this->url()}: {$e->getMessage()}", true, $e);
+        }
+
+        if ($e instanceof ConnectException) {
+            return new ConnectException("Can't connect to the hand-off service at {$this->url()}: {$e->getMessage()}", $e->getRequest(), $e, method_exists($e, 'getHandlerContext') ? $e->getHandlerContext() : []);
+        }
+
+        return $e;
+    }
+
+    protected function url(): string
+    {
+        return rtrim((string) config('zipstream.handoff.service.url'), '/');
+    }
+
+    protected function options(): array
+    {
+        return [
+            'connect_timeout' => config('zipstream.handoff.timeout'),
+            'timeout' => config('zipstream.handoff.reply_timeout'),
+            'http_errors' => false,
+            'allow_redirects' => false,
+        ];
+    }
+}

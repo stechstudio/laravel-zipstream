@@ -8,12 +8,18 @@ use STS\ZipStream\Handoff\Server;
 
 class StatusCommand extends Command
 {
+    use RunsLocalServer;
+
     protected $signature = 'zipstream:status';
 
     protected $description = 'Show the hand-off server\'s installed and running versions';
 
     public function handle(Server $server): int
     {
+        if ($this->usesService()) {
+            return self::FAILURE;
+        }
+
         $health = $server->health();
         $started = $server->parseTime((string) ($health['started_at'] ?? ''));
 

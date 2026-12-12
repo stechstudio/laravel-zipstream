@@ -13,6 +13,7 @@ interface HandoffDriver
      *
      * @throws \GuzzleHttp\Exception\ConnectException when the server can't be reached
      * @throws \STS\ZipStream\Exceptions\HandoffRefusedException when it answers with an error
+     * @throws \STS\ZipStream\Exceptions\HandoffUnavailableException when a remote service is down or misconfigured
      */
     public function create(string $body, array $headers): Ticket;
 
@@ -22,6 +23,8 @@ interface HandoffDriver
      *
      * @throws \GuzzleHttp\Exception\GuzzleException when the server can't be reached or the reply is lost
      * @throws \STS\ZipStream\Exceptions\HandoffRefusedException when it answers with an error
+     * @throws \STS\ZipStream\Exceptions\HandoffUnavailableException when a remote service is down or misconfigured
+     * @throws \STS\ZipStream\Exceptions\HandoffSaveFailedException when a remote service times out mid-save
      */
     public function save(string $body, array $headers): Ticket;
 

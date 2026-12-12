@@ -9,6 +9,8 @@ use STS\ZipStream\Handoff\Server;
 
 class InstallCommand extends Command
 {
+    use RunsLocalServer;
+
     protected $signature = 'zipstream:install
         {--force : Reinstall even if this version is already installed}
         {--binary= : Install this zipstream-local file instead of downloading one}
@@ -20,6 +22,10 @@ class InstallCommand extends Command
 
     public function handle(Server $server): int
     {
+        if ($this->usesService()) {
+            return self::FAILURE;
+        }
+
         try {
             [$os, $arch] = $server->platform();
             $server->prepare();

@@ -52,5 +52,9 @@ return [
             'version'       => env('ZIPSTREAM_SERVER_VERSION'),           // default: the version this package was tested with
             'internal_path' => '/_zipstream',
         ],
+        'service'       => [
+            // The hand-off service's address, such as https://zips.example.com. Needs ZIPSTREAM_HANDOFF_SECRET too.
+            'url' => env('ZIPSTREAM_HANDOFF_URL'),
+        ],
     ],
 ];
