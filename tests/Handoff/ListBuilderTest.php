@@ -168,6 +168,57 @@ class ListBuilderTest extends TestCase
         $this->assertSame(implode('; ', $e->problems), $e->getMessage());
     }
 
+    protected function s3Client(): S3Client
+    {
+        return new S3Client([
+            'version' => 'latest',
+            'region' => 'us-east-1',
+            'credentials' => ['key' => 'AKIAEXAMPLE', 'secret' => 'secret'],
+        ]);
+    }
+
+    public function test_service_refuses_local_files()
+    {
+        config(['zipstream.handoff.driver' => 'service']);
+        $zip = $this->zip()->add(new LocalFile('/var/www/storage/a.txt', 'a.txt'));
+
+        $this->assertSame(
+            ["a.txt is a local file, which the service driver can't read; store it on S3 or another URL source"],
+            ListBuilder::problems($zip)
+        );
+    }
+
+    public function test_service_refuses_local_cache_and_save()
+    {
+        config(['zipstream.handoff.driver' => 'service']);
+
+        $problems = ListBuilder::problems($this->zip()->cache('/tmp/x.zip'), null, new LocalFile('/tmp/out/photos.zip'));
+
+        $this->assertSame([
+            "cache() to /tmp/x.zip is a local file, which the service driver can't write; use an S3 disk",
+            "saveTo() to /tmp/out/photos.zip is a local file, which the service driver can't write; use an S3 disk",
+        ], $problems);
+    }
+
+    public function test_service_allows_s3_url_and_raw()
+    {
+        config(['zipstream.handoff.driver' => 'service']);
+        $client = $this->s3Client();
+        $zip = $this->zip()
+            ->add((new S3File('s3://my-bucket/a.jpg', 'a.jpg'))->setS3Client($client))
+            ->add('https://files.example.com/b.jpg', 'b.jpg')
+            ->cache((new S3File('s3://my-bucket/cache.zip'))->setS3Client($client));
+
+        $this->assertSame([], ListBuilder::problems($zip, null, (new S3File('s3://my-bucket/out.zip'))->setS3Client($client)));
+    }
+
+    public function test_local_driver_still_allows_local_files()
+    {
+        $zip = $this->zip()->add(new LocalFile('/var/www/storage/a.txt', 'a.txt'))->cache('/tmp/x.zip');
+
+        $this->assertSame([], ListBuilder::problems($zip, null, new LocalFile('/tmp/out/photos.zip')));
+    }
+
     public function test_list_shape()
     {
         $client = new S3Client([
