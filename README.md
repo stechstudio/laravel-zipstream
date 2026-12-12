@@ -339,19 +339,13 @@ The zip holds the same files, names and comments as one PHP would build. If the 
 
 ### Set it up
 
-1. Set a secret in `.env`. Any long random string will do:
-
-    ```env
-    ZIPSTREAM_HANDOFF_SECRET=a-long-random-string
-    ```
-
-2. Install the server. This downloads the right build for the machine, checks it against the release's checksums, and prints the next two steps:
+1. Install the server. This downloads the right build for the machine, checks it against the release's checksums, and prints the next two steps:
 
     ```bash
     php artisan zipstream:install
     ```
 
-3. Run the server as a daemon, as the site user, from the site's folder. In Ploi or Forge, add a daemon with this command:
+2. Run the server as a daemon, as the site user, from the site's folder. In Ploi or Forge, add a daemon with this command:
 
     ```bash
     php artisan zipstream:serve
@@ -359,7 +353,7 @@ The zip holds the same files, names and comments as one PHP would build. If the 
 
     For systemd, use the unit in zipstream-server's [`deploy/zipstream.service`](https://github.com/stechstudio/zipstream-server/blob/main/deploy/zipstream.service).
 
-4. Add the nginx block that `zipstream:install` printed to the site's `server { }` block, then reload nginx. It looks like this, with your socket path:
+3. Add the nginx block that `zipstream:install` printed to the site's `server { }` block, then reload nginx. It looks like this, with your socket path:
 
     ```nginx
     location /_zipstream/ {
@@ -370,13 +364,15 @@ The zip holds the same files, names and comments as one PHP would build. If the 
     }
     ```
 
-5. Check the whole path, from PHP to the server through nginx:
+4. Check the whole path, from PHP to the server through nginx:
 
     ```bash
     php artisan zipstream:handoff-check
     ```
 
     Run this after setup. If nginx can't open the socket, customers get a 502 rather than a PHP download, and the check says which permission is in the way.
+
+The app and the server share a secret, derived from `APP_KEY`, so there's nothing to set. To use your own, set `ZIPSTREAM_HANDOFF_SECRET`.
 
 Everything lives in `storage/zipstream`: the server binaries, its `config.json` (written from your Laravel config), the socket, and download lists waiting to start. The `handoff` section of `config/zipstream.php` holds the rest: timeouts, how long presigned S3 URLs last, and `allowed_roots`, the folders local files may come from (default `storage/app`). Set `ZIPSTREAM_HANDOFF_ENABLED=false` to stream every zip with PHP. Set `ZIPSTREAM_HANDOFF_CALLBACK_URL` when the server can't reach the app at its public URL, for example behind a load balancer.
 
@@ -389,7 +385,7 @@ php artisan config:cache
 php artisan zipstream:install
 ```
 
-Each package release pins the server version it was tested with. On a deploy, `zipstream:install` does nothing unless something changed. When the pinned version or the server's config changed (a new secret, say), it installs the new build and reloads the running server.
+Each package release pins the server version it was tested with. On a deploy, `zipstream:install` does nothing unless something changed. When the pinned version or the server's config changed (a new `APP_KEY`, say), it installs the new build and reloads the running server.
 
 A reload doesn't drop anything. The server starts a new worker on the same socket, sends new downloads to it, and lets the old worker finish the downloads it is streaming, for up to 30 minutes. If the new worker fails to start, the old one keeps serving and `zipstream:install` prints a warning without failing the deploy. The next deploy tries again.
 

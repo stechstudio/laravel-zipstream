@@ -54,6 +54,13 @@ class CallbackTest extends TestCase
         return ['id' => 'abc', 'status' => 'completed', 'bytes' => 123, 'error' => null];
     }
 
+    public function test_callback_signed_with_the_derived_secret()
+    {
+        config(['zipstream.handoff.secret' => null]);
+
+        $this->postCallback($this->completed(), hash_hmac('sha256', 'zipstream-handoff', config('app.key')))->assertNoContent();
+    }
+
     public function test_callback_fires_event()
     {
         $this->postCallback($this->completed())->assertNoContent();

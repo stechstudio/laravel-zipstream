@@ -130,7 +130,7 @@ class Server
             'pending_dir' => $this->pendingDir(),
             'apps' => [[
                 'key' => (string) config('zipstream.handoff.key'),
-                'secret' => (string) config('zipstream.handoff.secret'),
+                'secret' => Handoff::secret(),
                 // The server compares resolved paths, and release paths are symlinks.
                 'allowed_roots' => array_values(array_filter(array_map(
                     fn ($root) => realpath($root),

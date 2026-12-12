@@ -37,7 +37,7 @@ return [
         'enabled'       => env('ZIPSTREAM_HANDOFF_ENABLED', true),
         'driver'        => env('ZIPSTREAM_HANDOFF_DRIVER', 'local'),
         'key'           => env('ZIPSTREAM_HANDOFF_KEY', env('APP_NAME')),
-        'secret'        => env('ZIPSTREAM_HANDOFF_SECRET'),
+        'secret'        => env('ZIPSTREAM_HANDOFF_SECRET'), // default: derived from APP_KEY
         'timeout'       => 2,           // seconds to connect before falling back
         'reply_timeout' => 30,          // seconds to wait for the reply, which may include size lookups
         'url_lifetime'  => 6 * 3600,    // presigned URL lifetime, seconds

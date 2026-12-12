@@ -133,10 +133,10 @@ class HandoffCheckTest extends TestCase
 
     public function test_command_reports_missing_secret()
     {
-        config(['zipstream.handoff.secret' => null]);
+        config(['zipstream.handoff.secret' => null, 'app.key' => null]);
 
         $this->artisan('zipstream:handoff-check')
-            ->expectsOutputToContain('ZIPSTREAM_HANDOFF_SECRET')
+            ->expectsOutputToContain('APP_KEY')
             ->assertExitCode(1);
 
         $this->assertCount(0, $this->history);

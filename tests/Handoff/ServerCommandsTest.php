@@ -88,10 +88,10 @@ class ServerCommandsTest extends TestCase
     public function test_serve_needs_a_secret()
     {
         $this->installed();
-        config(['zipstream.handoff.secret' => null]);
+        config(['zipstream.handoff.secret' => null, 'app.key' => null]);
 
         $this->artisan('zipstream:serve')
-            ->expectsOutputToContain('ZIPSTREAM_HANDOFF_SECRET')
+            ->expectsOutputToContain('APP_KEY')
             ->assertExitCode(1);
 
         $this->assertNull($this->server->execd);

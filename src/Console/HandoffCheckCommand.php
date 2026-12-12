@@ -6,6 +6,7 @@ use GuzzleHttp\Exception\GuzzleException;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\URL;
 use STS\ZipStream\Contracts\HandoffDriver;
+use STS\ZipStream\Handoff\Handoff;
 use STS\ZipStream\Handoff\Server;
 
 class HandoffCheckCommand extends Command
@@ -22,11 +23,12 @@ class HandoffCheckCommand extends Command
             return $this->failed('Config: hand-off is disabled. Set ZIPSTREAM_HANDOFF_ENABLED=true.');
         }
 
-        if (!config('zipstream.handoff.secret')) {
-            return $this->failed('Config: set ZIPSTREAM_HANDOFF_SECRET to the secret in the server\'s config.json.');
+        if (Handoff::secret() === '') {
+            return $this->failed('Config: set APP_KEY or ZIPSTREAM_HANDOFF_SECRET.');
         }
 
-        $this->components->info('Config: enabled, key ['.config('zipstream.handoff.key').'], secret set.');
+        $this->components->info('Config: enabled, key ['.config('zipstream.handoff.key').'], secret '
+            .(config('zipstream.handoff.secret') ? 'set.' : 'derived from APP_KEY.'));
 
         $socket = $server->socket();
 

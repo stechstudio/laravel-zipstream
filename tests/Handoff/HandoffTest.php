@@ -21,6 +21,7 @@ use STS\ZipStream\Exceptions\HandoffNotConfiguredException;
 use STS\ZipStream\Exceptions\HandoffNotSupportedException;
 use STS\ZipStream\Exceptions\HandoffRefusedException;
 use STS\ZipStream\Contracts\HandoffDriver;
+use STS\ZipStream\Handoff\Handoff;
 use STS\ZipStream\Handoff\ListBuilder;
 use STS\ZipStream\Handoff\Signature;
 use STS\ZipStream\ZipStreamServiceProvider;
@@ -204,11 +205,24 @@ class HandoffTest extends TestCase
         $this->assertCount(0, $this->handler->reported);
     }
 
-    public function test_missing_secret_throws()
+    public function test_secret_defaults_to_one_derived_from_the_app_key()
     {
-        config(['zipstream.handoff.secret' => null]);
+        config(['zipstream.handoff.secret' => null, 'app.key' => $key = 'base64:'.base64_encode(str_repeat('a', 32))]);
+
+        $this->assertSame(hash_hmac('sha256', 'zipstream-handoff', $key), Handoff::secret());
+    }
+
+    public function test_a_set_secret_wins_over_the_app_key()
+    {
+        $this->assertSame('test-secret', Handoff::secret());
+    }
+
+    public function test_missing_secret_and_app_key_throws()
+    {
+        config(['zipstream.handoff.secret' => null, 'app.key' => null]);
 
         $this->expectException(HandoffNotConfiguredException::class);
+        $this->expectExceptionMessage('APP_KEY');
 
         $this->zip()->response();
     }

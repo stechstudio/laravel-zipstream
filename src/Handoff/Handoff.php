@@ -16,6 +16,21 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 class Handoff
 {
     /**
+     * The secret shared with the server: ZIPSTREAM_HANDOFF_SECRET, or else a
+     * key derived from APP_KEY. Derived, so the server's config.json never
+     * holds the key that decrypts sessions and cookies. Empty if neither is set.
+     */
+    public static function secret(): string
+    {
+        if ($secret = (string) config('zipstream.handoff.secret')) {
+            return $secret;
+        }
+        $key = (string) config('app.key');
+
+        return $key === '' ? '' : hash_hmac('sha256', 'zipstream-handoff', $key);
+    }
+
+    /**
      * Pass the download to the hand-off server, or return null to stream it with PHP.
      */
     public static function respond(Builder $zip): ?StreamedResponse
@@ -24,10 +39,10 @@ class Handoff
             return null;
         }
 
-        $secret = (string) config('zipstream.handoff.secret');
+        $secret = self::secret();
 
         if ($secret === '') {
-            throw new HandoffNotConfiguredException('Set ZIPSTREAM_HANDOFF_SECRET to use handoff(), or set ZIPSTREAM_HANDOFF_ENABLED=false.');
+            throw new HandoffNotConfiguredException('Set APP_KEY or ZIPSTREAM_HANDOFF_SECRET to use handoff(), or set ZIPSTREAM_HANDOFF_ENABLED=false.');
         }
 
         $files = ListBuilder::files($zip);

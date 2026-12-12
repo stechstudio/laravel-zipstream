@@ -4,6 +4,7 @@ namespace STS\ZipStream\Console;
 
 use Illuminate\Console\Command;
 use RuntimeException;
+use STS\ZipStream\Handoff\Handoff;
 use STS\ZipStream\Handoff\Server;
 
 class ServeCommand extends Command
@@ -17,8 +18,8 @@ class ServeCommand extends Command
         if (!config('zipstream.handoff.enabled')) {
             return $this->failed('Hand-off is disabled. Set ZIPSTREAM_HANDOFF_ENABLED=true.');
         }
-        if (!config('zipstream.handoff.secret')) {
-            return $this->failed('Set ZIPSTREAM_HANDOFF_SECRET first. Any long random string will do.');
+        if (Handoff::secret() === '') {
+            return $this->failed('Set APP_KEY (php artisan key:generate) or ZIPSTREAM_HANDOFF_SECRET first.');
         }
         if (!is_link($server->currentLink())) {
             return $this->failed('zipstream-server isn\'t installed. Run php artisan zipstream:install first.');

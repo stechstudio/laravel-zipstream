@@ -140,6 +140,16 @@ class ServerTest extends TestCase
         $this->assertSame([], glob($this->tmp.'/zipstream/.config*'));
     }
 
+    public function test_config_holds_the_derived_secret_not_the_app_key()
+    {
+        config(['zipstream.handoff.secret' => null, 'app.key' => $key = 'base64:'.base64_encode(str_repeat('a', 32))]);
+
+        $contents = $this->server()->configContents();
+
+        $this->assertStringContainsString(hash_hmac('sha256', 'zipstream-handoff', $key), $contents);
+        $this->assertStringNotContainsString($key, $contents);
+    }
+
     public function test_config_hash_is_null_before_any_config()
     {
         $this->assertNull($this->server()->configHash());
