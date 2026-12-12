@@ -319,6 +319,24 @@ class ServerTest extends TestCase
         $this->assertSame(2000, $server->slept);
     }
 
+    public function test_config_is_private_before_the_secrets_go_in()
+    {
+        $server = new class extends FakeServer {
+            public ?int $modeWhenFilled = null;
+
+            protected function fill(string $file, string $contents): bool
+            {
+                $this->modeWhenFilled = fileperms($file) & 0777;
+
+                return parent::fill($file, $contents);
+            }
+        };
+        $server->prepare();
+        $server->writeConfig(true);
+
+        $this->assertSame(0600, $server->modeWhenFilled);
+    }
+
     public function test_reload_deadline_counts_slow_health_checks()
     {
         $server = $this->fakeWithCurrent();

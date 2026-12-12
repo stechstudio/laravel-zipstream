@@ -241,7 +241,8 @@ class Server
         $tmp = dirname($path).'/.'.basename($path).'.'.bin2hex(random_bytes(6));
 
         try {
-            if (file_put_contents($tmp, $contents) !== strlen($contents) || !chmod($tmp, $mode) || !rename($tmp, $path)) {
+            // Set the mode before the contents go in: config.json holds secrets.
+            if (!touch($tmp) || !chmod($tmp, $mode) || !$this->fill($tmp, $contents) || !rename($tmp, $path)) {
                 throw new RuntimeException("Couldn't write {$path}.");
             }
         } finally {
@@ -249,5 +250,10 @@ class Server
                 unlink($tmp);
             }
         }
+    }
+
+    protected function fill(string $file, string $contents): bool
+    {
+        return file_put_contents($file, $contents) === strlen($contents);
     }
 }
