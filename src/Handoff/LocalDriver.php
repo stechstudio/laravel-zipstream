@@ -25,7 +25,7 @@ class LocalDriver implements HandoffDriver
         } catch (ConnectException $e) {
             // curl names "localhost port 80" even over a Unix socket, so say which socket.
             $socket = app(Server::class)->socket();
-            throw new ConnectException("Can't connect to the hand-off server at {$socket}: {$e->getMessage()}", $e->getRequest(), $e, $e->getHandlerContext());
+            throw new ConnectException("Can't connect to the hand-off server at {$socket}: {$e->getMessage()}", $e->getRequest(), $e);
         }
 
         $status = $response->getStatusCode();
