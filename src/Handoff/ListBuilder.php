@@ -3,8 +3,11 @@
 namespace STS\ZipStream\Handoff;
 
 use STS\ZipStream\Builder;
+use STS\ZipStream\Contracts\FileContract;
 use STS\ZipStream\Contracts\HandoffSource;
+use STS\ZipStream\Contracts\HandoffTarget;
 use STS\ZipStream\Models\File;
+use STS\ZipStream\Models\S3File;
 use ZipStream\CompressionMethod;
 
 class ListBuilder
@@ -19,16 +22,23 @@ class ListBuilder
      */
     public const READ_METHODS = ['getReadableStream', 'buildReadableStream', 'calculateFilesize'];
 
+    /** The same for writing: a subclass overriding these, but not toHandoffTarget(), would get a different file. */
+    public const WRITE_METHODS = ['getWritableStream', 'buildWritableStream'];
+
     /**
-     * Every reason this zip can't be handed off, as readable sentences.
+     * Every reason this zip can't be handed off, as readable sentences. $save is saveTo()'s output.
      */
-    public static function problems(Builder $zip, ?array $files = null): array
+    public static function problems(Builder $zip, ?array $files = null, mixed $save = null): array
     {
         $files ??= self::files($zip);
         $problems = [];
 
-        if ($zip->hasCache()) {
-            $problems[] = 'cache() and cacheToDisk() are not supported with handoff() yet';
+        if ($zip->hasCache() && $problem = self::targetProblem($zip->getCacheOutput(), 'cache()')) {
+            $problems[] = $problem;
+        }
+
+        if ($save !== null && $problem = self::targetProblem($save, 'saveTo()')) {
+            $problems[] = $problem;
         }
 
         if ($zip->hasAfterProcessing()) {
@@ -46,7 +56,7 @@ class ListBuilder
 
             if (!$file instanceof HandoffSource) {
                 $problems[] = "{$file->getZipPath()} (".get_class($file).') does not implement HandoffSource';
-            } elseif ($method = self::overriddenReadMethod($file)) {
+            } elseif ($method = self::overriddenMethod($file, 'toHandoffSource', self::READ_METHODS)) {
                 $problems[] = "{$file->getZipPath()} (".get_class($file).") overrides {$method}() but not toHandoffSource(), so the hand-off server would send different bytes";
             }
         }
@@ -89,11 +99,40 @@ class ListBuilder
         return null;
     }
 
-    protected static function overriddenReadMethod(HandoffSource $file): ?string
+    /**
+     * Why the server can't write this cache() or saveTo() output, or null.
+     */
+    public static function targetProblem(mixed $output, string $method): ?string
     {
-        $handoffClass = (new \ReflectionMethod($file, 'toHandoffSource'))->getDeclaringClass()->getName();
+        if (!$output instanceof FileContract) {
+            return "{$method} to a stream can't be handed off; pass a file path or disk";
+        }
 
-        foreach (self::READ_METHODS as $method) {
+        $where = "{$method} to {$output->getSource()} (".get_class($output).')';
+
+        if (!$output instanceof HandoffTarget) {
+            return "{$where} does not implement HandoffTarget";
+        }
+
+        if ($overridden = self::overriddenMethod($output, 'toHandoffTarget', self::WRITE_METHODS)) {
+            return "{$where} overrides {$overridden}() but not toHandoffTarget(), so the hand-off server would write a different file";
+        }
+
+        if ($output instanceof S3File && $output->isAnonymous()) {
+            return "{$method} to {$output->getSource()} needs S3 credentials to presign the upload";
+        }
+
+        return null;
+    }
+
+    /**
+     * The first of $methods a subclass overrides below the class that declares $handoffMethod.
+     */
+    protected static function overriddenMethod(object $file, string $handoffMethod, array $methods): ?string
+    {
+        $handoffClass = (new \ReflectionMethod($file, $handoffMethod))->getDeclaringClass()->getName();
+
+        foreach ($methods as $method) {
             if (method_exists($file, $method)
                 && is_subclass_of((new \ReflectionMethod($file, $method))->getDeclaringClass()->getName(), $handoffClass)) {
                 return $method;
@@ -104,11 +143,12 @@ class ListBuilder
     }
 
     /**
-     * The version 1 list the hand-off server reads.
+     * The version 1 list the hand-off server reads. Call problems() first: an output
+     * that isn't a HandoffTarget is left out here.
      */
-    public static function build(Builder $zip, string $key, string $callbackUrl, ?array $files = null): array
+    public static function build(Builder $zip, string $key, string $callbackUrl, ?array $files = null, ?HandoffTarget $save = null): array
     {
-        return [
+        $list = [
             'v' => self::VERSION,
             'key' => $key,
             'name' => $zip->getOutputName(),
@@ -120,6 +160,16 @@ class ListBuilder
             ))),
             'callback' => $callbackUrl,
         ];
+
+        if (($cache = $zip->getCacheOutput()) instanceof HandoffTarget) {
+            $list['cache'] = $cache->toHandoffTarget();
+        }
+
+        if ($save) {
+            $list['save'] = $save->toHandoffTarget();
+        }
+
+        return $list;
     }
 
     /**

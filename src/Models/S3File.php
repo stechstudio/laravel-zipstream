@@ -8,12 +8,17 @@ use Illuminate\Filesystem\AwsS3V3Adapter;
 use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
+use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\StreamInterface;
 use STS\ZipStream\Contracts\HandoffSource;
+use STS\ZipStream\Contracts\HandoffTarget;
 use STS\ZipStream\OutputStream;
 
-class S3File extends File implements HandoffSource
+class S3File extends File implements HandoffSource, HandoffTarget
 {
+    /** The most one PutObject takes, and so the biggest zip PHP or the hand-off can write to S3. */
+    public const MAX_PUT_SIZE = 5368709120;
+
     protected string $region;
 
     protected S3Client $client;
@@ -88,18 +93,52 @@ class S3File extends File implements HandoffSource
         return true;
     }
 
+    public function isAnonymous(): bool
+    {
+        return $this->getS3Client()->getCredentials()->wait()->getAccessKeyId() === '';
+    }
+
     public function toHandoffSource(): array
     {
-        [$bucket, $key] = explode('/', Str::after($this->getSource(), 's3://'), 2);
-        $client = $this->getS3Client();
+        [$bucket, $key] = $this->bucketAndKey();
 
-        if ($client->getCredentials()->wait()->getAccessKeyId() === '') {
-            return ['url' => $client->getObjectUrl($bucket, $key)];
+        if ($this->isAnonymous()) {
+            return ['url' => $this->getS3Client()->getObjectUrl($bucket, $key)];
         }
 
-        $command = $client->getCommand('GetObject', ['Bucket' => $bucket, 'Key' => $key]);
+        return ['url' => (string) $this->presign('GetObject', ['Bucket' => $bucket, 'Key' => $key])->getUri()];
+    }
+
+    /**
+     * A presigned PutObject the hand-off server sends the zip to, so it never holds credentials.
+     * The server sends exactly these headers. The SDK signs only Host, so Content-Type
+     * is ours to add: S3 stores it with the object, as PHP's stream wrapper does.
+     */
+    public function toHandoffTarget(): array
+    {
+        [$bucket, $key] = $this->bucketAndKey();
+        $request = $this->presign('PutObject', ['Bucket' => $bucket, 'Key' => $key]);
+
+        $headers = ['Content-Type' => 'application/zip'];
+        foreach ($request->getHeaders() as $name => $values) {
+            if (strtolower($name) !== 'host') {
+                $headers[$name] = implode(', ', $values);
+            }
+        }
+
+        return ['url' => (string) $request->getUri(), 'headers' => $headers, 'max_size' => self::MAX_PUT_SIZE];
+    }
+
+    protected function bucketAndKey(): array
+    {
+        return explode('/', Str::after($this->getSource(), 's3://'), 2);
+    }
+
+    protected function presign(string $operation, array $args): RequestInterface
+    {
+        $client = $this->getS3Client();
         $lifetime = (int) config('zipstream.handoff.url_lifetime');
 
-        return ['url' => (string) $client->createPresignedRequest($command, "+{$lifetime} seconds")->getUri()];
+        return $client->createPresignedRequest($client->getCommand($operation, $args), "+{$lifetime} seconds");
     }
 }

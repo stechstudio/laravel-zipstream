@@ -4,7 +4,7 @@ namespace STS\ZipStream\Http;
 
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
-use STS\ZipStream\Events\ZipHandoffComplete;
+use STS\ZipStream\Handoff\Handoff;
 use STS\ZipStream\Handoff\Snapshot;
 
 class HandoffCallbackController
@@ -16,11 +16,14 @@ class HandoffCallbackController
             'status' => ['required', 'in:completed,failed,cancelled'],
             'bytes' => ['required', 'integer'],
             'error' => ['nullable', 'string'],
+            'cache' => ['nullable', 'array'],
+            'cache.status' => ['required_with:cache', 'in:completed,failed'],
+            'cache.error' => ['nullable', 'string'],
         ]);
 
         // A repeated callback finds no snapshot and does nothing.
         if ($builder = Snapshot::pull($data['id'])) {
-            event(new ZipHandoffComplete($builder, $data['id'], $data['status'], $data['bytes'], $data['error'] ?? null));
+            Handoff::complete($builder, $data['id'], $data['status'], $data['bytes'], $data['error'] ?? null, $data['cache'] ?? null);
         }
 
         return response()->noContent();

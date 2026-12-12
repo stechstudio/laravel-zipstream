@@ -163,4 +163,21 @@ class ZipTest extends TestCase
         unlink("$dir/extracted/test1.txt");
         unlink("$dir/test.zip");
     }
+
+    public function test_cache_to_file_is_not_opened_until_streamed()
+    {
+        $path = sys_get_temp_dir().'/zs-cache-'.uniqid().'.zip';
+        file_put_contents($path, 'old');
+
+        $zip = (new Builder())->addRaw('hello', 'a.txt')->cache($path);
+        $this->assertSame('old', file_get_contents($path));
+
+        $zip->saveTo(new \STS\ZipStream\OutputStream(fopen('php://memory', 'w+')));
+
+        $archive = new \ZipArchive();
+        $this->assertTrue($archive->open($path));
+        $this->assertSame('hello', $archive->getFromName('a.txt'));
+        $archive->close();
+        unlink($path);
+    }
 }

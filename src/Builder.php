@@ -11,7 +11,6 @@ use Psr\Http\Message\StreamInterface;
 use STS\ZipStream\Contracts\FileContract;
 use STS\ZipStream\Events\ZipStreamed;
 use STS\ZipStream\Events\ZipStreaming;
-use STS\ZipStream\Exceptions\HandoffNotSupportedException;
 use STS\ZipStream\Handoff\Handoff;
 use STS\ZipStream\Models\File;
 use STS\ZipStream\Models\TempFile;
@@ -34,6 +33,9 @@ class Builder implements Responsable
     protected Queue $queue;
 
     protected OutputStream $outputStream;
+
+    /** Where cache() sends a copy. A file isn't opened until PHP streams, so a handed-off zip leaves no empty file. */
+    protected StreamInterface|FileContract $cacheOutput;
 
     protected StreamInterface $cacheOutputStream;
 
@@ -132,10 +134,10 @@ class Builder implements Responsable
 
     public function cache($output): self
     {
-        $this->cacheOutputStream = match (true) {
+        $this->cacheOutput = match (true) {
             $output instanceof StreamInterface => $output,
-            $output instanceof FileContract    => $output->getWritableStream(),
-            is_string($output)                 => File::makeWriteable($output)->getWritableStream(),
+            $output instanceof FileContract    => $output,
+            is_string($output)                 => File::makeWriteable($output),
             default                            => throw new InvalidArgumentException('Invalid cache output provided'),
         };
 
@@ -149,16 +151,21 @@ class Builder implements Responsable
 
     public function saveTo($output): int
     {
-        if ($this->handoff) {
-            throw new HandoffNotSupportedException(['saveTo() and saveToDisk() are not supported with handoff() yet']);
+        $output = match (true) {
+            $output instanceof StreamInterface => $output,
+            $output instanceof FileContract    => $output,
+            is_string($output)                 => File::makeWriteable(Str::finish($output, "/").$this->getOutputName()),
+            default                            => throw new InvalidArgumentException('Invalid output provided'),
+        };
+
+        if ($this->handoff && ($size = Handoff::save($this, $output)) !== null) {
+            return $this->bytesSent = $size;
         }
 
         $this->outputStream = match (true) {
             $output instanceof OutputStream    => $output,
             $output instanceof StreamInterface => new OutputStream($output),
-            $output instanceof FileContract    => $output->getWritableStream(),
-            is_string($output)                 => File::makeWriteable(Str::finish($output, "/").$this->getOutputName())->getWritableStream(),
-            default                            => throw new InvalidArgumentException('Invalid output provided'),
+            default                            => $output->getWritableStream(),
         };
 
         $this->sendHeaders = false;
@@ -235,7 +242,12 @@ class Builder implements Responsable
 
     public function hasCache(): bool
     {
-        return isset($this->cacheOutputStream);
+        return isset($this->cacheOutput);
+    }
+
+    public function getCacheOutput(): StreamInterface|FileContract|null
+    {
+        return $this->cacheOutput ?? null;
     }
 
     public function hasAfterProcessing(): bool
@@ -314,7 +326,10 @@ class Builder implements Responsable
             $this->outputStream = new OutputStream(fopen('php://output', 'wb'));
         }
 
-        if (isset($this->cacheOutputStream)) {
+        if (isset($this->cacheOutput)) {
+            $this->cacheOutputStream ??= $this->cacheOutput instanceof FileContract
+                ? $this->cacheOutput->getWritableStream()
+                : $this->cacheOutput;
             $this->outputStream->cacheTo($this->cacheOutputStream);
         }
 

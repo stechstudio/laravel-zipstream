@@ -396,24 +396,44 @@ A reload doesn't drop anything. The server starts a new worker on the same socke
 
 Stopping or restarting the daemon doesn't cut off downloads either. The server stops taking new ones at once, and the downloads in progress run to the end. So a deploy that restarts every daemon on the site, as Forge and Vito can, is safe. The old server's last log lines go missing, because the daemon manager stops reading its output, but its downloads and callbacks finish. `zipstream:status` counts the downloads older servers are still finishing.
 
+### Cache and save
+
+`cache()`, `cacheToDisk()`, `saveTo()` and `saveToDisk()` work with `handoff()`. The server writes the zip to the local file or S3 object itself.
+
+```php
+// Stream to the customer and write a copy to S3 at the same time.
+return Zip::create('photos.zip', $files)
+    ->cacheToDisk('s3', "zips/{$order->id}.zip")
+    ->handoff();
+
+// Have the server write the zip, and get its size back.
+$size = Zip::create('photos.zip', $files)->handoff()->saveToDisk('s3', 'exports');
+```
+
+- A cache finishes even if the customer disconnects, so the next request can use it. If writing the cache fails, the download carries on, the package logs a warning, and `ZipHandoffComplete` reports it.
+- `saveTo()` waits until the server has written the zip, with no time limit. Set `save_timeout` in the `handoff` config to cap the wait. If the server can't be reached, PHP saves the zip itself. If the server took the zip and then failed or ran out of time, `saveTo()` throws a `HandoffSaveFailedException` rather than write the file a second time.
+- Local files must be inside `allowed_roots`. The server writes to a temporary file next to the target and renames it when done, so no one reads half a zip.
+
 ### What can't be handed off
 
 `handoff()` throws a `HandoffNotSupportedException` that lists every problem, when the zip uses any of these:
 
-- `saveTo()`, `saveToDisk()`, `cache()` or `cacheToDisk()`
+- `cache()`, `cacheToDisk()`, `saveTo()` or `saveToDisk()` to a stream, to S3 without credentials to sign the upload, or to a custom file type that doesn't implement `STS\ZipStream\Contracts\HandoffTarget`
 - a `then()` callback
 - deflate compression, in config or on a file
 - a custom file type that doesn't implement `STS\ZipStream\Contracts\HandoffSource`
 - more than 1 MB of raw data from `addRaw()`
 
-A custom file type opts in by returning its source from `toHandoffSource()`: one of `['url' => ...]`, `['path' => ...]` or `['data' => ...]`.
+A custom file type opts in by returning its source from `toHandoffSource()`: one of `['url' => ...]`, `['path' => ...]` or `['data' => ...]`. To cache or save to it, it returns its target from `toHandoffTarget()`: `['path' => ...]`, or `['url' => ..., 'headers' => [...], 'max_size' => ...]` for an HTTP PUT.
 
 ### Events
 
 A handed-off zip fires two events instead of `ZipStreaming` and `ZipStreamed`:
 
 - `ZipHandedOff($builder, $id, $size)` when the server accepts the zip.
-- `ZipHandoffComplete($builder, $id, $status, $bytes, $error)` when the download ends. `$status` is `completed`, `failed` or `cancelled`, when the customer disconnects.
+- `ZipHandoffComplete($builder, $id, $status, $bytes, $error, $cacheStatus, $cacheError)` when the download ends. `$status` is `completed`, `failed` or `cancelled`, when the customer disconnects. `$cacheStatus` is `completed` or `failed` when the zip has a cache, and null otherwise.
+
+A handed-off `saveTo()` fires both events before it returns.
 
 In `ZipHandoffComplete`, the Builder is rebuilt from a snapshot in your cache. Its name, meta, fingerprint and file list match the original, but its files can't be read again.
 
@@ -421,6 +441,8 @@ In `ZipHandoffComplete`, the Builder is rebuilt from a snapshot in your cache. I
 
 - A presigned S3 URL stops working when the credentials that signed it expire. EC2 instance-role credentials can expire in under an hour, so a very long download can fail partway.
 - The server needs a size for every file. If a URL gives no length, the zip streams with PHP.
+- S3 takes at most 5 GB in one upload, as it does from PHP. A bigger zip isn't cached, though the download goes on, and a bigger save throws.
+- S3 drops an upload that sends nothing for about 20 seconds. A cache is written only as fast as the customer downloads, so a customer who pauses can make an S3 cache fail. A local cache doesn't have this problem.
 
 ## Filename sanitization
 
