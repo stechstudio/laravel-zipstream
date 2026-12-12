@@ -14,10 +14,13 @@ jobs:
       matrix:
         php: ['8.3', '8.5']
         include:
+          # Guzzle 7 and 8 report a failed request differently, so test both.
+          - php: '8.3'
+            guzzle: '^7.0'
           - php: '8.5'
             zip64: true
 
-    name: PHP ${{ matrix.php }}${{ matrix.zip64 && ' (zip64)' || '' }}
+    name: PHP ${{ matrix.php }}${{ matrix.guzzle && format(' (Guzzle {0})', matrix.guzzle) || '' }}${{ matrix.zip64 && ' (zip64)' || '' }}
 
     steps:
       - uses: actions/checkout@v5
@@ -29,7 +32,11 @@ jobs:
           coverage: none
 
       - name: Install dependencies
-        run: composer update --prefer-dist --no-interaction
+        run: |
+          if [ -n "${{ matrix.guzzle }}" ]; then
+            composer require "guzzlehttp/guzzle:${{ matrix.guzzle }}" --no-update --no-interaction
+          fi
+          composer update --prefer-dist --no-interaction
 
       # Run the real-server tests against the release the package installs.
       - name: Download zipstream-server

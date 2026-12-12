@@ -82,9 +82,10 @@ class Handoff
         try {
             $ticket = app(HandoffDriver::class)->save(...$request);
         } catch (ConnectException $e) {
-            // Guzzle reports a timeout or a dropped connection as a failure to connect, even
-            // after the request went out. Once the server has the list, it may be writing.
-            if (($e->getHandlerContext()['size_upload'] ?? 0) > 0) {
+            // Once the server has the list, it may be writing. Guzzle 7 reports a timeout or a
+            // dropped connection after sending as a ConnectException too; Guzzle 8 raises a
+            // NetworkException for those, which the last catch handles.
+            if (method_exists($e, 'getHandlerContext') && ($e->getHandlerContext()['size_upload'] ?? 0) > 0) {
                 throw new HandoffSaveFailedException("The hand-off server didn't finish saving the zip: {$e->getMessage()}", 0, $e);
             }
             Log::warning('zipstream: hand-off server unreachable, saving with PHP', ['error' => $e->getMessage()]);
