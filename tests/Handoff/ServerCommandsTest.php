@@ -53,7 +53,7 @@ class ServerCommandsTest extends TestCase
         return [
             'versions' => [1],
             'build' => 'v1.0.0',
-            'started_at' => gmdate('Y-m-d\TH:i:s', time() - 7200).'.123456789Z',
+            'started_at' => gmdate('Y-m-d\TH:i:s', time() - 7230).'.123456789Z',
             'config_hash' => 'abc',
             'active' => 2,
             'pid' => 123,
