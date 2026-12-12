@@ -47,7 +47,7 @@ return [
             'path'          => env('ZIPSTREAM_HANDOFF_PATH', storage_path('zipstream')),
             'socket'        => env('ZIPSTREAM_HANDOFF_SOCKET'),           // default: server.sock in the path
             'socket_mode'   => env('ZIPSTREAM_HANDOFF_SOCKET_MODE', '0660'),
-            'allowed_roots' => [storage_path('app')],                     // folders local files may come from
+            'allowed_roots' => ['/'],                                     // folders local files may come from; '/' allows any path the site user can read
             'version'       => env('ZIPSTREAM_SERVER_VERSION'),           // default: the version this package was tested with
             'internal_path' => '/_zipstream',
         ],

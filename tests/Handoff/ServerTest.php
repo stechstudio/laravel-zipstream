@@ -65,7 +65,14 @@ class ServerTest extends TestCase
 
         $this->assertSame(storage_path('zipstream'), $config['handoff']['local']['path']);
         $this->assertNull($config['handoff']['local']['socket']);
-        $this->assertSame([storage_path('app')], $config['handoff']['local']['allowed_roots']);
+        $this->assertSame(['/'], $config['handoff']['local']['allowed_roots']);
+    }
+
+    public function test_by_default_the_server_may_read_any_local_path()
+    {
+        config(['zipstream.handoff.local.allowed_roots' => (require __DIR__.'/../../config/zipstream.php')['handoff']['local']['allowed_roots']]);
+
+        $this->assertSame(['/'], json_decode($this->server()->configContents(), true)['apps'][0]['allowed_roots']);
     }
 
     public function test_paths_resolve_through_a_symlinked_storage_folder()

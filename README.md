@@ -374,7 +374,7 @@ The zip holds the same files, names and comments as one PHP would build. If the 
 
 The app and the server share a secret, derived from `APP_KEY`, so there's nothing to set. To use your own, set `ZIPSTREAM_HANDOFF_SECRET`.
 
-Everything lives in `storage/zipstream`: the server binaries, its `config.json` (written from your Laravel config), the socket, and download lists waiting to start. The `handoff` section of `config/zipstream.php` holds the rest: timeouts, how long presigned S3 URLs last, and `allowed_roots`, the folders local files may come from (default `storage/app`). Set `ZIPSTREAM_HANDOFF_ENABLED=false` to stream every zip with PHP. Set `ZIPSTREAM_HANDOFF_CALLBACK_URL` when the server can't reach the app at its public URL, for example behind a load balancer.
+Everything lives in `storage/zipstream`: the server binaries, its `config.json` (written from your Laravel config), the socket, and download lists waiting to start. The `handoff` section of `config/zipstream.php` holds the rest: timeouts, how long presigned S3 URLs last, and `allowed_roots`, the folders local files may come from. The default, `/`, lets the server read any file the site user can, as PHP does; list narrower folders to limit it. Set `ZIPSTREAM_HANDOFF_ENABLED=false` to stream every zip with PHP. Set `ZIPSTREAM_HANDOFF_CALLBACK_URL` when the server can't reach the app at its public URL, for example behind a load balancer.
 
 ### Deploys and upgrades
 
