@@ -97,6 +97,35 @@ class CallbackTest extends TestCase
         Event::assertDispatchedTimes(ZipHandoffComplete::class, 1);
     }
 
+    public function test_cache_result_reaches_the_event()
+    {
+        $this->postCallback($this->completed() + ['cache' => ['status' => 'completed', 'error' => null]])->assertNoContent();
+
+        Event::assertDispatched(ZipHandoffComplete::class, fn ($e) => $e->cacheStatus === 'completed' && $e->cacheError === null);
+    }
+
+    public function test_failed_cache_logs_a_warning()
+    {
+        \Illuminate\Support\Facades\Log::spy();
+
+        $this->postCallback($this->completed() + ['cache' => ['status' => 'failed', 'error' => 'disk full']])->assertNoContent();
+
+        Event::assertDispatched(ZipHandoffComplete::class, fn ($e) => $e->cacheStatus === 'failed' && $e->cacheError === 'disk full');
+        \Illuminate\Support\Facades\Log::shouldHaveReceived('warning')->with('zipstream: hand-off cache failed', ['id' => 'abc', 'error' => 'disk full']);
+    }
+
+    public function test_callback_without_cache_has_null_cache_fields()
+    {
+        $this->postCallback($this->completed())->assertNoContent();
+
+        Event::assertDispatched(ZipHandoffComplete::class, fn ($e) => $e->cacheStatus === null && $e->cacheError === null);
+    }
+
+    public function test_bad_cache_status_is_refused()
+    {
+        $this->postCallback($this->completed() + ['cache' => ['status' => 'maybe']])->assertStatus(422);
+    }
+
     public function test_callback_not_blocked_by_csrf()
     {
         $route = Route::getRoutes()->getByName('zipstream.handoff.callback');

@@ -107,6 +107,39 @@ class HandoffTest extends TestCase
         $this->assertSame('a.txt', $snapshot['files'][0]['zipPath']);
     }
 
+    public function test_cache_is_sent_in_the_list()
+    {
+        $this->mock->append($this->created());
+        $path = sys_get_temp_dir().'/zs-'.uniqid().'/cache.zip';
+
+        $response = $this->zip()->cache($path)->response();
+
+        $this->assertSame('/_zipstream/abc', $response->headers->get('X-Accel-Redirect'));
+        $list = json_decode((string) $this->history[0]['request']->getBody(), true);
+        $this->assertSame(['path' => $path], $list['cache']);
+        $this->assertFileDoesNotExist($path);
+    }
+
+    public function test_unknown_field_refusal_falls_back_and_caches_with_php()
+    {
+        $this->mock->append(new Response(422, [], json_encode(['error' => 'unknown_field', 'message' => 'json: unknown field "cache"'])));
+        $path = sys_get_temp_dir().'/zs-'.uniqid().'/cache.zip';
+
+        $response = $this->zip()->cache($path)->response();
+        $this->assertStreamsWithPhp($response);
+
+        // zipstream-php flushes one buffer level as it goes, so catch it in a second.
+        ob_start();
+        ob_start();
+        $response->sendContent();
+        ob_end_clean();
+        ob_end_clean();
+
+        $cache = new \ZipArchive();
+        $this->assertTrue($cache->open($path));
+        $this->assertSame('hello', $cache->getFromName('a.txt'));
+    }
+
     public function test_request_is_signed()
     {
         $this->mock->append($this->created());

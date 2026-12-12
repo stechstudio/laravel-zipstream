@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Log;
 use STS\ZipStream\Builder;
 use STS\ZipStream\Contracts\HandoffDriver;
 use STS\ZipStream\Events\ZipHandedOff;
+use STS\ZipStream\Events\ZipHandoffComplete;
 use STS\ZipStream\Exceptions\HandoffNotConfiguredException;
 use STS\ZipStream\Exceptions\HandoffNotSupportedException;
 use STS\ZipStream\Exceptions\HandoffRefusedException;
@@ -88,6 +89,18 @@ class Handoff
         event(new ZipHandedOff($zip, $ticket->id, $ticket->size));
 
         return $driver->respond($ticket, $zip);
+    }
+
+    /**
+     * Report how a handed-off zip ended. $cache is the server's ['status', 'error'] when the zip had one.
+     */
+    public static function complete(Builder $zip, string $id, string $status, int $bytes, ?string $error = null, ?array $cache = null): void
+    {
+        if (($cache['status'] ?? null) === 'failed') {
+            Log::warning('zipstream: hand-off cache failed', ['id' => $id, 'error' => $cache['error'] ?? null]);
+        }
+
+        event(new ZipHandoffComplete($zip, $id, $status, $bytes, $error, $cache['status'] ?? null, $cache['error'] ?? null));
     }
 
     protected static function callbackUrl(): string
