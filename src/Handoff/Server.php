@@ -21,7 +21,7 @@ use STS\ZipStream\Contracts\HandoffDriver;
 class Server
 {
     /** The zipstream-server release this package release was tested against. */
-    public const VERSION = '1.0.0';
+    public const VERSION = '1.0.1';
 
     public function version(): string
     {
@@ -165,6 +165,36 @@ class Server
     }
 
     /** The running server's /health reply, or null if nothing answers. */
+    /**
+     * Downloads that workers from before a reload or restart are still finishing.
+     * Each one writes its count to <socket>.draining.<pid> and locks that file
+     * until it exits, so a file nobody locks is left over from a killed worker.
+     */
+    public function drainingDownloads(): int
+    {
+        $prefix = basename($this->socket()).'.draining.';
+        $dir = dirname($this->socket());
+        $total = 0;
+
+        foreach (@scandir($dir) ?: [] as $name) {
+            if (!str_starts_with($name, $prefix) || !ctype_digit(substr($name, strlen($prefix)))) {
+                continue;
+            }
+            $handle = @fopen("{$dir}/{$name}", 'r');
+            if ($handle === false) {
+                continue;
+            }
+            if (flock($handle, LOCK_SH | LOCK_NB)) {
+                flock($handle, LOCK_UN);
+            } else {
+                $total += (int) trim((string) fread($handle, 64));
+            }
+            fclose($handle);
+        }
+
+        return $total;
+    }
+
     public function health(): ?array
     {
         try {

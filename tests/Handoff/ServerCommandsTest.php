@@ -181,6 +181,21 @@ class ServerCommandsTest extends TestCase
             ->assertExitCode(0);
     }
 
+    public function test_status_counts_downloads_older_workers_are_finishing()
+    {
+        $this->installed();
+        $this->server->healthReplies = [$this->running()];
+        file_put_contents($this->server->socket().'.draining.77', "         3\n");
+        $held = fopen($this->server->socket().'.draining.77', 'r');
+        flock($held, LOCK_EX);
+
+        $this->artisan('zipstream:status')
+            ->expectsOutputToContain('5 (3 finishing on servers from before a reload or restart)')
+            ->assertExitCode(0);
+
+        fclose($held);
+    }
+
     public function test_status_when_not_running()
     {
         $this->installed();

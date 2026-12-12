@@ -394,7 +394,7 @@ A reload doesn't drop anything. The server starts a new worker on the same socke
 - A reload applies a new `ZIPSTREAM_HANDOFF_SOCKET_MODE`. A new `ZIPSTREAM_HANDOFF_SOCKET` path takes a restart: the server stops, and the daemon starts it on the new path.
 - Set `ZIPSTREAM_SERVER_VERSION` to pin a different server version.
 
-Stopping or restarting the daemon doesn't cut off downloads either. The server stops taking new ones at once, and the downloads in progress run to the end.
+Stopping or restarting the daemon doesn't cut off downloads either. The server stops taking new ones at once, and the downloads in progress run to the end. So a deploy that restarts every daemon on the site, as Forge and Vito can, is safe. The old server's last log lines go missing, because the daemon manager stops reading its output, but its downloads and callbacks finish. `zipstream:status` counts the downloads older servers are still finishing.
 
 ### What can't be handed off
 

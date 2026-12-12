@@ -97,19 +97,19 @@ class InstallCommandTest extends TestCase
         $this->release('the binary');
 
         $this->artisan('zipstream:install')
-            ->expectsOutputToContain('Installed zipstream-server 1.0.0.')
+            ->expectsOutputToContain('Installed zipstream-server 1.0.1.')
             ->assertExitCode(0);
 
         $this->assertSame([
-            self::RELEASES.'/v1.0.0/checksums.txt',
-            self::RELEASES.'/v1.0.0/zipstream-local-linux-amd64.gz',
+            self::RELEASES.'/v1.0.1/checksums.txt',
+            self::RELEASES.'/v1.0.1/zipstream-local-linux-amd64.gz',
         ], array_map(fn ($t) => (string) $t['request']->getUri(), $this->history));
-        $this->assertSame('the binary', file_get_contents($this->bin('zipstream-local-1.0.0')));
-        $this->assertSame(0755, fileperms($this->bin('zipstream-local-1.0.0')) & 0777);
-        $this->assertSame('zipstream-local-1.0.0', readlink($this->bin('current')));
-        $this->assertSame('1.0.0', $this->server->installedVersion());
+        $this->assertSame('the binary', file_get_contents($this->bin('zipstream-local-1.0.1')));
+        $this->assertSame(0755, fileperms($this->bin('zipstream-local-1.0.1')) & 0777);
+        $this->assertSame('zipstream-local-1.0.1', readlink($this->bin('current')));
+        $this->assertSame('1.0.1', $this->server->installedVersion());
         $this->assertFileExists($this->tmp.'/zipstream/config.json');
-        $this->assertSame(['current', 'zipstream-local-1.0.0'], $this->binFiles());
+        $this->assertSame(['current', 'zipstream-local-1.0.1'], $this->binFiles());
     }
 
     public function test_second_run_makes_no_requests()
@@ -178,7 +178,7 @@ class InstallCommandTest extends TestCase
 
         $this->artisan('zipstream:install')->assertExitCode(0);
 
-        $this->assertSame('the binary', file_get_contents($this->bin('zipstream-local-1.0.0')));
+        $this->assertSame('the binary', file_get_contents($this->bin('zipstream-local-1.0.1')));
     }
 
     public function test_failed_download_keeps_the_old_version()
@@ -236,7 +236,7 @@ class InstallCommandTest extends TestCase
 
         $this->artisan('zipstream:install')->assertExitCode(0);
 
-        $this->assertFileEquals($dist.'/zipstream-local-linux-amd64', $this->bin('zipstream-local-1.0.0'));
+        $this->assertFileEquals($dist.'/zipstream-local-linux-amd64', $this->bin('zipstream-local-1.0.1'));
     }
 
     public function test_keeps_current_and_previous_versions()

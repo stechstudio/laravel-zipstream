@@ -29,7 +29,11 @@ class StatusCommand extends Command
 
         $this->components->twoColumnDetail('Running', (string) ($health['build'] ?? 'unknown'));
         $this->components->twoColumnDetail('Started', $started ? Carbon::createFromTimestamp($started)->diffForHumans() : 'unknown');
-        $this->components->twoColumnDetail('Downloads in progress', (string) ($health['active'] ?? 'unknown'));
+        $draining = $server->drainingDownloads();
+        $active = isset($health['active']) ? (string) ($health['active'] + $draining) : 'unknown';
+        $this->components->twoColumnDetail('Downloads in progress', $draining
+            ? "{$active} ({$draining} finishing on servers from before a reload or restart)"
+            : $active);
 
         return self::SUCCESS;
     }

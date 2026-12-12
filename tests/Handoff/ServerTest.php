@@ -68,6 +68,22 @@ class ServerTest extends TestCase
         $this->assertSame(['/'], $config['handoff']['local']['allowed_roots']);
     }
 
+    public function test_draining_downloads_counts_only_files_a_worker_still_locks()
+    {
+        $server = $this->server();
+        $server->prepare();
+        file_put_contents($server->socket().'.draining.101', "         2\n");
+        file_put_contents($server->socket().'.draining.102', "         5\n"); // a killed worker's: nobody holds its lock
+        file_put_contents($server->socket().'x.draining.103', "         7\n"); // another socket's
+        $held = fopen($server->socket().'.draining.101', 'r');
+        flock($held, LOCK_EX);
+
+        $this->assertSame(2, $server->drainingDownloads());
+
+        fclose($held);
+        $this->assertSame(0, $server->drainingDownloads());
+    }
+
     public function test_by_default_the_server_may_read_any_local_path()
     {
         config(['zipstream.handoff.local.allowed_roots' => (require __DIR__.'/../../config/zipstream.php')['handoff']['local']['allowed_roots']]);

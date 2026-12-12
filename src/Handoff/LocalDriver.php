@@ -3,6 +3,7 @@
 namespace STS\ZipStream\Handoff;
 
 use GuzzleHttp\ClientInterface;
+use GuzzleHttp\Exception\ConnectException;
 use STS\ZipStream\Builder;
 use STS\ZipStream\Contracts\HandoffDriver;
 use STS\ZipStream\Exceptions\HandoffRefusedException;
@@ -16,10 +17,16 @@ class LocalDriver implements HandoffDriver
 
     public function create(string $body, array $headers): Ticket
     {
-        $response = $this->http->request('POST', 'http://localhost/zips', $this->options() + [
-            'body' => $body,
-            'headers' => $headers + ['Content-Type' => 'application/json'],
-        ]);
+        try {
+            $response = $this->http->request('POST', 'http://localhost/zips', $this->options() + [
+                'body' => $body,
+                'headers' => $headers + ['Content-Type' => 'application/json'],
+            ]);
+        } catch (ConnectException $e) {
+            // curl names "localhost port 80" even over a Unix socket, so say which socket.
+            $socket = app(Server::class)->socket();
+            throw new ConnectException("Can't connect to the hand-off server at {$socket}: {$e->getMessage()}", $e->getRequest(), $e, $e->getHandlerContext());
+        }
 
         $status = $response->getStatusCode();
         $reply = json_decode((string) $response->getBody(), true);

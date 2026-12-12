@@ -147,6 +147,16 @@ class HandoffTest extends TestCase
         $this->assertSame(5, $this->history[0]['options']['timeout']);
     }
 
+    public function test_connect_failure_warning_names_the_socket()
+    {
+        config(['zipstream.handoff.local.socket' => '/run/zs/test.sock']);
+        $this->mock->append(new ConnectException('cURL error 7: Failed to connect to localhost port 80', new Request('POST', '/zips')));
+
+        $this->assertStreamsWithPhp($this->zip()->response());
+
+        Log::shouldHaveReceived('warning')->once()->withArgs(fn ($message, $context) => str_starts_with($context['error'], "Can't connect to the hand-off server at /run/zs/test.sock: cURL error 7"));
+    }
+
     public function test_connect_failure_falls_back_with_warning()
     {
         $this->mock->append(new ConnectException('refused', new Request('POST', '/zips')));

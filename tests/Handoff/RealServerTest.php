@@ -189,6 +189,34 @@ class RealServerTest extends TestCase
         $this->assertSameZips(fn () => (new Builder())->addRaw('before', 'before.txt')->add($path, 'big.bin')->addRaw('after', 'after.txt'));
     }
 
+    // PHP must see the lock a draining Go worker holds, or status would count nothing.
+    public function test_status_counts_a_download_a_draining_worker_is_finishing()
+    {
+        $path = self::file('drain.bin', random_bytes(32 * 1024 ** 2));
+        $body = json_encode(ListBuilder::build((new Builder())->add($path, 'drain.bin'), 'test', 'http://127.0.0.1:9/cb'), JSON_UNESCAPED_SLASHES);
+        $ticket = (new LocalDriver(new Client()))->create($body, Signature::headers('test-secret', $body));
+
+        $conn = stream_socket_client('unix://'.self::$socket);
+        fwrite($conn, "GET /zips/{$ticket->id} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        fread($conn, 65536);
+
+        posix_kill(proc_get_status(self::$process)['pid'], SIGHUP);
+        $server = app(\STS\ZipStream\Handoff\Server::class);
+        for ($i = 0; $i < 100 && $server->drainingDownloads() !== 1; $i++) {
+            usleep(50_000);
+        }
+        $this->assertSame(1, $server->drainingDownloads());
+
+        while (!feof($conn)) {
+            fread($conn, 1024 ** 2);
+        }
+        fclose($conn);
+        for ($i = 0; $i < 100 && $server->drainingDownloads() !== 0; $i++) {
+            usleep(50_000);
+        }
+        $this->assertSame(0, $server->drainingDownloads());
+    }
+
     protected function assertSameZips(\Closure $make): void
     {
         $phpPath = self::$dir.'/php.zip';
