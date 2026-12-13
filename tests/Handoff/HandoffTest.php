@@ -479,6 +479,47 @@ class HandoffTest extends TestCase
         $this->assertFileDoesNotExist($dir.'/photos.zip');
     }
 
+    public function test_bad_fallback_url_is_a_config_error()
+    {
+        $this->useFallback();
+
+        foreach (['https://zips.example.com:80443', 'zips.example.com'] as $url) {
+            config(['zipstream.handoff.service.fallback_url' => $url]);
+
+            try {
+                $this->zip()->response();
+                $this->fail("no exception for {$url}");
+            } catch (HandoffNotConfiguredException $e) {
+                $this->assertStringContainsString('ZIPSTREAM_HANDOFF_FALLBACK_URL', $e->getMessage());
+            }
+        }
+        $this->assertCount(0, $this->history);
+    }
+
+    public function test_skipped_cache_reports_a_fallback_with_the_wrong_secret()
+    {
+        $this->useFallback();
+        $this->mock->append($this->skippedCache(), new Response(401, [], json_encode(['error' => 'bad_signature', 'message' => 'nope'])));
+
+        $response = $this->zip()->cache($this->remoteTarget($this->saveDir().'/c.zip'))->response();
+
+        $this->assertSame('https://zips.test/zips/abc', $response->headers->get('Location'));
+        $this->assertCount(1, $this->handler->reported);
+        $this->assertSame('bad_signature', $this->handler->reported[0]->errorCode);
+    }
+
+    public function test_skipped_cache_reports_a_fallback_tls_failure()
+    {
+        $this->useFallback();
+        $this->mock->append($this->skippedCache(), new ConnectException('cURL error 60: SSL certificate problem', new Request('POST', '/zips')));
+
+        $response = $this->zip()->cache($this->remoteTarget($this->saveDir().'/c.zip'))->response();
+
+        $this->assertSame('https://zips.test/zips/abc', $response->headers->get('Location'));
+        $this->assertCount(1, $this->handler->reported);
+        $this->assertStringContainsString('cURL error 60', $this->handler->reported[0]->getMessage());
+    }
+
     public function test_local_driver_ignores_fallback_url()
     {
         config(['zipstream.handoff.service.fallback_url' => 'https://big.test']);

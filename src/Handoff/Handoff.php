@@ -47,10 +47,18 @@ class Handoff
             return 'The service hand-off driver needs ZIPSTREAM_HANDOFF_URL and ZIPSTREAM_HANDOFF_SECRET.';
         }
 
+        $fallback = (string) config('zipstream.handoff.service.fallback_url');
+
+        return self::urlProblem($url, 'ZIPSTREAM_HANDOFF_URL')
+            ?? ($fallback === '' ? null : self::urlProblem($fallback, 'ZIPSTREAM_HANDOFF_FALLBACK_URL'));
+    }
+
+    protected static function urlProblem(string $url, string $env): ?string
+    {
         $parts = parse_url($url) ?: [];
 
         if (!in_array($parts['scheme'] ?? null, ['http', 'https'], true) || empty($parts['host'])) {
-            return "ZIPSTREAM_HANDOFF_URL must be a full URL such as https://zips.example.com, not {$url}.";
+            return "{$env} must be a full URL such as https://zips.example.com, not {$url}.";
         }
 
         return null;
@@ -126,7 +134,13 @@ class Handoff
             try {
                 return [$fallback, $fallback->create(...$request)];
             } catch (GuzzleException|HandoffRefusedException|HandoffUnavailableException $e) {
-                Log::warning('zipstream: the fallback service could not take the zip, downloading it without a cache', ['error' => $e->getMessage()]);
+                // A setup problem gets reported, as it would on any other path; a blip only logs.
+                $blip = $e instanceof ConnectException
+                    || ($e instanceof HandoffUnavailableException && !$e->misconfigured)
+                    || ($e instanceof HandoffRefusedException && in_array($e->errorCode, ['too_large', 'target_too_large', 'size_unknown'], true));
+                $blip
+                    ? Log::warning('zipstream: the fallback service could not take the zip, downloading it without a cache', ['error' => $e->getMessage()])
+                    : report($e);
             }
         }
 
