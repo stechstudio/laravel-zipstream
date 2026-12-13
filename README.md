@@ -23,8 +23,8 @@ return Zip::create('photos.zip', $files)->handoff();
 |---|---|---|---|
 | **PHP** (the default) | In the request, with [ZipStream-PHP](https://github.com/maennchen/ZipStream-PHP) | Any app, with nothing to set up | Simplicity. Nothing to install or run, and it works everywhere. |
 | **Go on the app's server** | [zipstream-server](https://github.com/stechstudio/zipstream-server), next to the app, behind the site's nginx | Apps on your own servers, such as with Forge, Ploi or Vito | Less CPU and memory, and PHP is free in milliseconds. It runs beside the app, so there's nothing new to host. |
-| **Cloudflare Worker** | [zipstream-worker](https://github.com/stechstudio/zipstream-worker), on Cloudflare | Laravel Cloud, or any app that would rather not run a server | Takes zip work off your web servers entirely. Cloudflare builds and sends every zip, and there's no server to run. |
-| **Go as a service** | zipstream-server on a box of its own, serving any number of apps | Hosts where you can't change nginx, or many apps sharing one service | Takes zip work off your web servers too, where a Worker isn't a good fit: caches or saves over 100 MiB, lists over 32 MiB, or no Cloudflare account. |
+| **Cloudflare Worker** | [zipstream-worker](https://github.com/stechstudio/zipstream-worker), on Cloudflare | Laravel Cloud, or any app that would rather not run a server | Takes zip work off your web servers entirely. Cloudflare builds and sends every zip, and there's no server to run. A great fit when no zip will top 100 GB. |
+| **Go as a service** | zipstream-server on a box of its own, serving any number of apps | Hosts where you can't change nginx, or many apps sharing one service | Takes zip work off your web servers too, where a Worker isn't a good fit: zips over 100 GB, caches or saves over 100 MiB, lists over 32 MiB, or no Cloudflare account. It's the answer for truly massive zips. |
 
 ### Why hand off
 
@@ -488,6 +488,7 @@ If the service is down, or the nginx in front of it answers 502, 503 or 504, the
 
 Everything in [Set up Go as a service](#set-up-go-as-a-service) applies. A Worker also has limits of its own:
 
+- It builds zips up to about 100 GB. Cloudflare gives each download at most 5 minutes of CPU, and the Worker spends about 2.4 seconds per GiB, so a zip near 120 GiB is cut off partway. Use [Go as a service](#set-up-go-as-a-service) for bigger zips.
 - It uploads at most 100 MiB. A bigger cache is skipped and the download goes on. A bigger save comes back to the app, and PHP saves the zip.
 - It gives a cache at most 15 seconds to finish after the customer disconnects. A cache that takes longer fails, and `ZipHandoffComplete` reports it.
 - It takes a list of at most 32 MiB, or about 20,000 to 50,000 files.
