@@ -118,6 +118,11 @@ class Handoff
 
             return null;
         } catch (HandoffRefusedException $e) {
+            if (self::fitsTarget($e, $request[0])) {
+                Log::warning('zipstream: zip is too large for the hand-off server to save, saving with PHP', ['error' => $e->getMessage()]);
+
+                return null;
+            }
             if (in_array($e->errorCode, ['target_too_large', 'save_failed'], true)) {
                 throw new HandoffSaveFailedException($e->getMessage(), 0, $e);
             }
@@ -137,6 +142,21 @@ class Handoff
         self::complete($zip, $ticket->id, 'completed', $ticket->size, null, $ticket->cache);
 
         return $ticket->size;
+    }
+
+    /**
+     * Whether a target_too_large refusal was the server's own upload limit, such as a
+     * Cloudflare Worker's 100 MiB, rather than the target's. The server then wrote nothing,
+     * and PHP can save the zip. Without a size in the reply, we can't tell.
+     */
+    protected static function fitsTarget(HandoffRefusedException $e, string $body): bool
+    {
+        if ($e->errorCode !== 'target_too_large' || $e->size === null) {
+            return false;
+        }
+        $max = json_decode($body, true)['save']['max_size'] ?? null;
+
+        return $max === null || $e->size <= $max;
     }
 
     /**

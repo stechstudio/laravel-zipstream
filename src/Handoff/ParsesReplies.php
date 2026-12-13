@@ -19,7 +19,8 @@ trait ParsesReplies
             throw new HandoffRefusedException(
                 $status,
                 is_array($reply) ? ($reply['error'] ?? null) : null,
-                is_array($reply) ? ($reply['message'] ?? '') : substr((string) $response->getBody(), 0, 200)
+                is_array($reply) ? ($reply['message'] ?? '') : substr((string) $response->getBody(), 0, 200),
+                is_array($reply) && is_int($reply['size'] ?? null) ? $reply['size'] : null
             );
         }
 
