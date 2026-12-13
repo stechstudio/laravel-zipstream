@@ -22,6 +22,23 @@ class ZipTest extends TestCase
         ];
     }
 
+    /**
+     * flush() sends the web response's headers, so a save during a request must not
+     * call it: the app's own response would then go out empty.
+     */
+    public function testSavingDoesNotFlushOutput()
+    {
+        $flushes = [];
+        \Illuminate\Support\Facades\Event::listen(\STS\ZipStream\Events\ZipStreaming::class, function ($e) use (&$flushes) {
+            $flushes[] = (new ReflectionProperty($e->zip, 'flushOutput'))->getValue($e->zip);
+        });
+
+        Zip::create('a.zip')->addRaw('hi', 'hi.txt')->saveTo(new BufferStream());
+        Zip::create('b.zip')->addRaw('hi', 'hi.txt')->response()->sendContent();
+
+        $this->assertSame([false, true], $flushes);
+    }
+
     public function testSaveZipOutput()
     {
         $testrun = microtime();
