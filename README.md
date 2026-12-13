@@ -44,6 +44,15 @@ That's it! A `StreamedResponse` is returned and the zip contents are built and s
 > [!NOTE]
 > Upgrading from version 4? Check the [version 5 release notes](https://github.com/stechstudio/laravel-zipstream/releases/tag/5.0) first, as there are some breaking changes.
 
+## Triggering downloads
+
+Always start zip downloads with a normal browser navigation: a standard `<a href="...">` link, a regular HTML `<form>`, or `window.location`.
+
+Don't trigger downloads with `fetch`, XHR/Axios, Inertia links, or by returning a zip directly from a Livewire action:
+
+- With `fetch` or XHR, JavaScript has to buffer the entire response in browser memory before it can save the file, which breaks streaming and fails on large zips. If you use `handoff()` with a remote service or Cloudflare Worker, the cross-origin redirect will fail outright.
+- Returning `Zip::create(...)` from a Livewire method may look like it works for small zips, but Livewire buffers the entire zip in memory before sending it back. That defeats streaming and will quickly exhaust memory on larger downloads. Instead, point a normal link at a standard Laravel controller route, or redirect the browser to that route from Livewire.
+
 ## Customize the internal zip path for a file
 
 By default, any files you add will be stored in the root of the zip with their original filenames.
@@ -476,7 +485,7 @@ If you can't edit nginx (such as on Laravel Cloud), or you want several apps to 
 A few things to keep in mind with the service driver:
 
 - The service doesn't have your S3 keys or access to your app's filesystem. It fetches files using presigned URLs, so every file must live on S3 or an accessible URL. Adding a local file, or caching/saving to a local path, throws a `HandoffNotSupportedException`. The service also blocks loopback and private IP addresses so URLs in a zip can't reach its internal network.
-- Start downloads using a regular link, form submission, or `window.location`. Because the app redirects the browser to another origin, `fetch` or XHR requests won't follow the redirect.
+- Because the app redirects the browser to another origin, make sure downloads start from a normal link, form, or `window.location` (see [Triggering downloads](#triggering-downloads)).
 - If your app runs on more than one instance, use a shared cache store (such as Redis or database). The callback reporting a finished download can hit any instance and reads the zip snapshot from cache.
 - If the service is down or its nginx returns 502, 503, or 504, the package logs a warning and falls back to PHP. `saveTo()` behaves the same way, except on a 504 or a dropped connection after the file list was already sent; in that case the service might still be writing, so it throws a `HandoffSaveFailedException` instead of writing a second time. DNS and certificate errors also go to your exception handler since they won't recover on their own.
 - `zipstream:install`, `zipstream:serve`, `zipstream:reload`, and `zipstream:status` are only for the local driver and don't apply here.
