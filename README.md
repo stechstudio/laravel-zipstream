@@ -419,7 +419,7 @@ The setup above needs the server on the app's box and a block in the site's ngin
     php artisan zipstream:handoff-check
     ```
 
-    It checks that the service answers, that the app redirects to it, and that the service sends the zip.
+    It checks that the service answers, that the app redirects to it, and that the service sends the zip. If the app sits behind a proxy or load balancer, trust it (`$middleware->trustProxies(at: '*')` in `bootstrap/app.php`), or the check's signed URL fails with a 403.
 
 The service holds no S3 keys and can't read the app's files. It gets presigned URLs, so every file must be on S3 or another URL. A local file, or a cache or save to a local path, throws a `HandoffNotSupportedException`. The service won't fetch from loopback or private addresses, so a URL in a zip can't reach the service's own network.
 
@@ -444,7 +444,7 @@ $size = Zip::create('photos.zip', $files)->handoff()->saveToDisk('s3', 'exports'
 ```
 
 - A cache finishes even if the customer disconnects, so the next request can use it. If writing the cache fails, the download carries on, the package logs a warning, and `ZipHandoffComplete` reports it.
-- `saveTo()` waits until the server has written the zip, with no time limit. Set `save_timeout` in the `handoff` config to cap the wait. If the server can't be reached, PHP saves the zip itself. If the server took the zip and then failed or ran out of time, `saveTo()` throws a `HandoffSaveFailedException` rather than write the file a second time.
+- `saveTo()` waits until the server has written the zip, with no time limit. Set `save_timeout` in the `handoff` config to cap the wait. PHP's own time limit still applies to a web request, so run a large save in a queue job. If the server can't be reached, PHP saves the zip itself. If the server took the zip and then failed or ran out of time, `saveTo()` throws a `HandoffSaveFailedException` rather than write the file a second time.
 - Local files must be inside `allowed_roots`, and the service driver can't write them at all. The server writes to a temporary file next to the target and renames it when done, so no one reads half a zip.
 
 ### What can't be handed off
