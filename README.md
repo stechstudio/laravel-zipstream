@@ -429,6 +429,24 @@ If the app runs on more than one instance, use a shared cache store, such as Red
 
 If the service is down, or the nginx in front of it answers 502, 503 or 504, the package logs a warning and PHP streams the zip. `saveTo()` falls back the same way, except on a 504 or a connection lost after the app sent the list: the service may still be writing, so it throws a `HandoffSaveFailedException`. A DNS or certificate error also goes to your exception handler, since it won't fix itself. `zipstream:install`, `serve`, `reload` and `status` are for the local driver and don't run with the service driver.
 
+### Run the service on a Cloudflare Worker
+
+[zipstream-worker](https://github.com/stechstudio/zipstream-worker) speaks the same protocol as the service, so you can deploy it to Cloudflare instead of running a box. Set it up with its README, then point the service driver at it:
+
+```bash
+ZIPSTREAM_HANDOFF_DRIVER=service
+ZIPSTREAM_HANDOFF_URL=https://zipstream-worker.example.workers.dev
+ZIPSTREAM_HANDOFF_KEY=myapp      # this app's key in the Worker's ZIPSTREAM_APPS secret
+ZIPSTREAM_HANDOFF_SECRET=...     # this app's secret there
+```
+
+Everything in the section above applies. A Worker also has limits of its own:
+
+- It uploads at most 100 MiB. A bigger cache is skipped and the download goes on. A bigger save comes back to the app, and PHP saves the zip.
+- It gives a cache at most 15 seconds to finish after the customer disconnects. A cache that takes longer fails, and `ZipHandoffComplete` reports it.
+- It takes a list of at most 32 MiB, or about 20,000 to 50,000 files.
+- Each file without a size costs the Worker a lookup. The package lists sizes for S3 files that share a folder, which needs `s3:ListBucket` on the bucket. Set sizes yourself when you have them, as in [Specify your own filesizes](#specify-your-own-filesizes).
+
 ### Cache and save
 
 `cache()`, `cacheToDisk()`, `saveTo()` and `saveToDisk()` work with `handoff()`. The server writes the zip to the local file or S3 object itself.
@@ -474,8 +492,8 @@ In `ZipHandoffComplete`, the Builder is rebuilt from a snapshot in your cache. I
 ### Limits
 
 - A presigned S3 URL stops working when the credentials that signed it expire. EC2 instance-role credentials can expire in under an hour, so a very long download can fail partway.
-- The server needs a size for every file. If a URL gives no length, the zip streams with PHP.
-- S3 takes at most 5 GB in one upload, as it does from PHP. A bigger zip isn't cached, though the download goes on, and a bigger save throws.
+- The server needs a size for every file, and looks up any the list doesn't give. Before it hands a zip off, the package fills in sizes for S3 files that share a folder with one listing per 1,000 files. If a URL gives no length, the zip streams with PHP.
+- S3 takes at most 5 GB in one upload, as it does from PHP. A bigger zip isn't cached, though the download goes on, and a bigger save throws a `HandoffSaveFailedException`.
 - S3 drops an upload that sends nothing for about 20 seconds. A cache is written only as fast as the customer downloads, so a customer who pauses can make an S3 cache fail. A local cache doesn't have this problem.
 
 ## Filename sanitization
