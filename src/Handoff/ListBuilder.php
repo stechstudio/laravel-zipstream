@@ -198,8 +198,12 @@ class ListBuilder
      */
     public static function files(Builder $zip): array
     {
-        return $zip->getFiles()
-            ->filter(fn ($file) => $file instanceof HandoffSource)
+        $files = $zip->getFiles()->filter(fn ($file) => $file instanceof HandoffSource);
+
+        // Sizes in the list spare the server a lookup per file.
+        (new S3Sizes())->fill($files);
+
+        return $files
             ->map(fn (HandoffSource $file) => self::file($file))
             ->values()
             ->all();
