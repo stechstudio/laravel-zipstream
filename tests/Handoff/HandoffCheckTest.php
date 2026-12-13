@@ -245,7 +245,7 @@ class HandoffCheckTest extends TestCase
         $this->mock->append(
             $this->serviceHealthy(),
             new Response(302, ['Location' => 'https://zips.test/zips/abc']),
-            new Response(200, ['X-Zipstream-Server' => '1.2.0'], 'PK'),
+            new Response(200, ['X-Zipstream-Server' => '1.2.1'], 'PK'),
         );
 
         $this->artisan('zipstream:handoff-check')
@@ -325,6 +325,21 @@ class HandoffCheckTest extends TestCase
         $this->artisan('zipstream:handoff-check')
             ->expectsOutputToContain('0.9.0')
             ->expectsOutputToContain(\STS\ZipStream\Handoff\Server::VERSION)
+            ->assertExitCode(0);
+    }
+
+    public function test_service_on_a_cloudflare_worker_skips_the_build_check()
+    {
+        $this->useService();
+        $this->mock->append(
+            $this->serviceHealthy('worker-1.0.0'),
+            new Response(302, ['Location' => 'https://zips.test/zips/abc']),
+            new Response(200, ['X-Zipstream-Server' => 'worker-1.0.0'], 'PK'),
+        );
+
+        $this->artisan('zipstream:handoff-check')
+            ->expectsOutputToContain('worker-1.0.0')
+            ->doesntExpectOutputToContain('tested with build')
             ->assertExitCode(0);
     }
 
