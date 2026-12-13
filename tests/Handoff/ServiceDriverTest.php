@@ -100,6 +100,15 @@ class ServiceDriverTest extends TestCase
         $this->assertSame(30, $this->history[0]['options']['timeout']);
     }
 
+    public function test_constructor_url_overrides_config()
+    {
+        $this->mock->append($this->created());
+
+        (new ServiceDriver($this->app->make('zipstream.handoff.http'), 'https://big.test/'))->create('{"v":1}', []);
+
+        $this->assertSame('https://big.test/zips', (string) $this->history[0]['request']->getUri());
+    }
+
     public function test_trailing_slash_on_the_url_is_handled()
     {
         config(['zipstream.handoff.service.url' => 'https://zips.test/']);

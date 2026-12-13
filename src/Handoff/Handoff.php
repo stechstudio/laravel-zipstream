@@ -57,6 +57,19 @@ class Handoff
     }
 
     /**
+     * The second service, for zips the first refuses for its own limits, or null.
+     * Only the service driver has one.
+     */
+    public static function fallback(): ?ServiceDriver
+    {
+        $url = (string) config('zipstream.handoff.service.fallback_url');
+
+        return config('zipstream.handoff.driver') === 'service' && $url !== ''
+            ? new ServiceDriver(app('zipstream.handoff.http'), $url)
+            : null;
+    }
+
+    /**
      * Pass the download to the hand-off server, or return null to stream it with PHP.
      */
     public static function respond(Builder $zip): ?StreamedResponse
@@ -65,8 +78,25 @@ class Handoff
             return null;
         }
 
-        $driver = app(HandoffDriver::class);
+        if (!$sent = self::create(app(HandoffDriver::class), $request, self::fallback())) {
+            return null;
+        }
 
+        [$driver, $ticket] = $sent;
+
+        Snapshot::store($ticket->id, $zip, $ticket->sizes);
+
+        event(new ZipHandedOff($zip, $ticket->id, $ticket->size));
+
+        return $driver->respond($ticket, $zip);
+    }
+
+    /**
+     * The driver that took the download and its ticket, or null to stream with PHP.
+     * A zip $driver refuses for its limits, or whose cache it would skip, goes to $fallback.
+     */
+    protected static function create(HandoffDriver $driver, array $request, ?HandoffDriver $fallback): ?array
+    {
         try {
             $ticket = $driver->create(...$request);
         } catch (ConnectException $e) {
@@ -74,6 +104,11 @@ class Handoff
 
             return null;
         } catch (HandoffRefusedException $e) {
+            if ($fallback && self::overLimit($e, $request[0])) {
+                Log::info('zipstream: zip is over the hand-off server\'s limits, sending it to the fallback service', ['error' => $e->getMessage()]);
+
+                return self::create($fallback, $request, null);
+            }
             self::refused($e, 'streaming');
 
             return null;
@@ -87,11 +122,15 @@ class Handoff
             return null;
         }
 
-        Snapshot::store($ticket->id, $zip, $ticket->sizes);
+        if ($fallback && self::cacheSkipped($ticket, $request[0])) {
+            try {
+                return [$fallback, $fallback->create(...$request)];
+            } catch (GuzzleException|HandoffRefusedException|HandoffUnavailableException $e) {
+                Log::warning('zipstream: the fallback service could not take the zip, downloading it without a cache', ['error' => $e->getMessage()]);
+            }
+        }
 
-        event(new ZipHandedOff($zip, $ticket->id, $ticket->size));
-
-        return $driver->respond($ticket, $zip);
+        return [$driver, $ticket];
     }
 
     /**
@@ -105,8 +144,25 @@ class Handoff
             return null;
         }
 
+        if (!$ticket = self::saveWith(app(HandoffDriver::class), $request, self::fallback())) {
+            return null;
+        }
+
+        event(new ZipHandedOff($zip, $ticket->id, $ticket->size));
+
+        self::complete($zip, $ticket->id, 'completed', $ticket->size, null, $ticket->cache);
+
+        return $ticket->size;
+    }
+
+    /**
+     * The ticket for a zip $driver saved, or null to save it with PHP. A zip $driver
+     * refuses for its limits goes to $fallback.
+     */
+    protected static function saveWith(HandoffDriver $driver, array $request, ?HandoffDriver $fallback): ?Ticket
+    {
         try {
-            $ticket = app(HandoffDriver::class)->save(...$request);
+            return $driver->save(...$request);
         } catch (ConnectException $e) {
             // Once the server has the list, it may be writing. Guzzle 7 reports a timeout or a
             // dropped connection after sending as a ConnectException too; Guzzle 8 raises a
@@ -118,6 +174,11 @@ class Handoff
 
             return null;
         } catch (HandoffRefusedException $e) {
+            if ($fallback && self::overLimit($e, $request[0])) {
+                Log::info('zipstream: zip is over the hand-off server\'s limits, sending it to the fallback service', ['error' => $e->getMessage()]);
+
+                return self::saveWith($fallback, $request, null);
+            }
             if (self::fitsTarget($e, $request[0])) {
                 Log::warning('zipstream: zip is too large for the hand-off server to save, saving with PHP', ['error' => $e->getMessage()]);
 
@@ -136,12 +197,29 @@ class Handoff
         } catch (GuzzleException $e) {
             throw new HandoffSaveFailedException("Lost the hand-off server while it saved the zip: {$e->getMessage()}", 0, $e);
         }
+    }
 
-        event(new ZipHandedOff($zip, $ticket->id, $ticket->size));
+    /**
+     * Whether $e refused the zip for the server's own limits, which another server may not have.
+     */
+    protected static function overLimit(HandoffRefusedException $e, string $body): bool
+    {
+        return $e->errorCode === 'too_large' || self::fitsTarget($e, $body);
+    }
 
-        self::complete($zip, $ticket->id, 'completed', $ticket->size, null, $ticket->cache);
+    /**
+     * Whether the server took the download but said it would skip the cache for its own
+     * upload limit, such as a Cloudflare Worker's 100 MiB, rather than the target's.
+     */
+    protected static function cacheSkipped(Ticket $ticket, string $body): bool
+    {
+        $cache = json_decode($body, true)['cache'] ?? null;
 
-        return $ticket->size;
+        if (($ticket->cache['status'] ?? null) !== 'failed' || !is_array($cache)) {
+            return false;
+        }
+
+        return !isset($cache['max_size']) || $ticket->size <= $cache['max_size'];
     }
 
     /**
@@ -211,6 +289,8 @@ class Handoff
     {
         if ($e->errorCode === 'size_unknown') {
             Log::warning("zipstream: hand-off server could not find a file size, {$doing} with PHP", ['error' => $e->getMessage()]);
+        } elseif ($e->errorCode === 'too_large') {
+            Log::warning("zipstream: zip is over the hand-off server's limits, {$doing} with PHP", ['error' => $e->getMessage()]);
         } else {
             report($e);
         }
