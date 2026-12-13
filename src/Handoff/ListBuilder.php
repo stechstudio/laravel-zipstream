@@ -200,8 +200,11 @@ class ListBuilder
     {
         $files = $zip->getFiles()->filter(fn ($file) => $file instanceof HandoffSource);
 
-        // Sizes in the list spare the server a lookup per file.
-        (new S3Sizes())->fill($files);
+        // Sizes in the list spare a service, such as a Cloudflare Worker, a lookup per file.
+        // A local server looks sizes up cheaply, so it doesn't need them.
+        if (config('zipstream.handoff.driver') === 'service') {
+            (new S3Sizes())->fill($files);
+        }
 
         return $files
             ->map(fn (HandoffSource $file) => self::file($file))

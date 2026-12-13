@@ -34,7 +34,9 @@ class ZipTest extends TestCase
         });
 
         Zip::create('a.zip')->addRaw('hi', 'hi.txt')->saveTo(new BufferStream());
+        ob_start();
         Zip::create('b.zip')->addRaw('hi', 'hi.txt')->response()->sendContent();
+        ob_end_clean();
 
         $this->assertSame([false, true], $flushes);
     }

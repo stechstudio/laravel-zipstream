@@ -23,6 +23,19 @@ class S3Sizes
     /** Files a page must size for the next page to be worth fetching. */
     public const FILES_PER_PAGE = 100;
 
+    /** Seconds one listing request may take. */
+    public const TIMEOUT = 5;
+
+    protected float $deadline;
+
+    /**
+     * @param  float  $seconds  how long all the listings may take; files not sized by then are left
+     */
+    public function __construct(float $seconds = 10.0)
+    {
+        $this->deadline = microtime(true) + $seconds;
+    }
+
     /**
      * @param  iterable<mixed>  $files  any files; only unsized S3Files are touched
      */
@@ -37,6 +50,9 @@ class S3Sizes
         $failed = null;
         $listings = (function () use ($groups, &$failed) {
             foreach ($groups as $group) {
+                if ($this->pastDeadline()) {
+                    return;
+                }
                 // A failed listing leaves its files for the server, whatever went wrong.
                 yield Coroutine::of(fn () => $this->list(...$group))
                     ->otherwise(function ($e) use (&$failed) {
@@ -85,7 +101,7 @@ class S3Sizes
         if (!$file instanceof S3File || $file->hasKnownFilesize() || $file->getSource() === '') {
             return false;
         }
-        foreach ([...ListBuilder::READ_METHODS, 'toHandoffSource'] as $method) {
+        foreach ([...ListBuilder::READ_METHODS, 'toHandoffSource', 'presign', 'bucketAndKey'] as $method) {
             if (is_subclass_of((new \ReflectionMethod($file, $method))->getDeclaringClass()->getName(), S3File::class)) {
                 return false;
             }
@@ -107,8 +123,15 @@ class S3Sizes
         $last = end($keys);
 
         // Starts at the first key: StartAfter is that key less its last character,
-        // cut between characters so it stays valid UTF-8.
-        $params = ['Bucket' => $bucket, 'Prefix' => $folder];
+        // cut between characters so it stays valid UTF-8. Encoded keys survive XML,
+        // which would turn a CR in a key into a LF.
+        $params = [
+            'Bucket' => $bucket,
+            'Prefix' => $folder,
+            'MaxKeys' => min(1000, max(self::FILES_PER_PAGE, 4 * count($keys))),
+            'EncodingType' => 'url',
+            '@http' => ['timeout' => self::TIMEOUT, 'connect_timeout' => self::TIMEOUT],
+        ];
         if (strlen($keys[0]) > strlen($folder)) {
             $params['StartAfter'] = mb_substr($keys[0], 0, -1, 'UTF-8');
         }
@@ -119,17 +142,25 @@ class S3Sizes
             $sized = 0;
 
             foreach ($result['Contents'] ?? [] as $object) {
-                $seen = (string) $object['Key'];
+                // Decoded as the SDK decodes ListObjects keys: S3 encodes a space as +.
+                $seen = urldecode((string) $object['Key']);
                 foreach ($wanted[$seen] ?? [] as $file) {
                     $file->setFilesize((int) $object['Size']);
                     $sized++;
                 }
             }
 
-            if (!$result['IsTruncated'] || $seen === null || strcmp($seen, $last) >= 0 || $sized < self::FILES_PER_PAGE) {
+            $token = $result['NextContinuationToken'] ?? null;
+            if (!$result['IsTruncated'] || $seen === null || strcmp($seen, $last) >= 0 || $sized < self::FILES_PER_PAGE
+                || !$token || $token === ($params['ContinuationToken'] ?? null) || $this->pastDeadline()) {
                 return;
             }
-            $params['ContinuationToken'] = $result['NextContinuationToken'];
+            $params['ContinuationToken'] = $token;
         }
+    }
+
+    protected function pastDeadline(): bool
+    {
+        return microtime(true) >= $this->deadline;
     }
 }

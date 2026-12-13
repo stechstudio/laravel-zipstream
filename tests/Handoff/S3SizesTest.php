@@ -38,9 +38,9 @@ class S3SizesTest extends TestCase
             'version' => 'latest',
             'region' => 'us-east-1',
             'credentials' => ['key' => 'AKIAEXAMPLE', 'secret' => 'secret'],
-            'http_handler' => function (RequestInterface $request) {
+            'http_handler' => function (RequestInterface $request, array $options = []) {
                 parse_str($request->getUri()->getQuery(), $query);
-                $this->requests[] = [$request, $query];
+                $this->requests[] = [$request, $query, $options];
 
                 $reply = array_shift($this->replies) ?? $this->listing([]);
 
@@ -55,20 +55,21 @@ class S3SizesTest extends TestCase
     }
 
     /**
-     * A ListObjectsV2 reply. $objects maps keys to sizes; $next continues the listing.
+     * A ListObjectsV2 reply, with keys URL-encoded as S3 sends them for EncodingType=url.
+     * $objects maps keys to sizes; $next continues the listing, and '' is truncated with no token.
      */
     protected function listing(array $objects, ?string $next = null): Response
     {
         $contents = '';
         foreach ($objects as $key => $size) {
-            $contents .= '<Contents><Key>'.htmlspecialchars($key, ENT_XML1).'</Key><Size>'.$size.'</Size></Contents>';
+            $contents .= '<Contents><Key>'.urlencode((string) $key).'</Key><Size>'.$size.'</Size></Contents>';
         }
         $truncated = $next === null ? 'false' : 'true';
-        $token = $next === null ? '' : "<NextContinuationToken>{$next}</NextContinuationToken>";
+        $token = $next ? "<NextContinuationToken>{$next}</NextContinuationToken>" : '';
 
         return new Response(200, [], '<?xml version="1.0" encoding="UTF-8"?>'
             .'<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
-            ."<IsTruncated>{$truncated}</IsTruncated>{$token}{$contents}</ListBucketResult>");
+            ."<EncodingType>url</EncodingType><IsTruncated>{$truncated}</IsTruncated>{$token}{$contents}</ListBucketResult>");
     }
 
     protected function file(string $key, ?S3Client $client = null): S3File
@@ -95,6 +96,74 @@ class S3SizesTest extends TestCase
         $this->assertSame('2', $query['list-type']);
         $this->assertSame('photos/2024/', $query['prefix']);
         $this->assertSame('photos/2024/a.jp', $query['start-after']);
+        $this->assertSame('url', $query['encoding-type']);
+        $this->assertSame('100', $query['max-keys']);
+        $this->assertSame(S3Sizes::TIMEOUT, $this->requests[0][2]['timeout']);
+    }
+
+    public function test_asks_for_pages_sized_to_the_files_it_needs()
+    {
+        $files = array_map(fn ($i) => $this->file("f/{$i}"), range(1, 300));
+
+        (new S3Sizes())->fill($files);
+
+        $this->assertSame('1000', $this->requests[0][1]['max-keys']);
+    }
+
+    public function test_decodes_keys_with_control_characters()
+    {
+        $this->replies[] = $this->listing(["f/a\rb" => 1, "f/a\nb" => 2]);
+        $files = [$this->file("f/a\rb"), $this->file("f/a\nb")];
+
+        (new S3Sizes())->fill($files);
+
+        $this->assertSame([1, 2], $this->sizes($files));
+    }
+
+    public function test_stops_when_a_page_does_not_advance()
+    {
+        $keys = array_map(fn ($i) => sprintf('f/%03d', $i), range(0, 199));
+        $this->replies[] = $this->listing(array_fill_keys(array_slice($keys, 0, 150), 1), '');
+        $this->replies[] = $this->listing(array_fill_keys(array_slice($keys, 0, 150), 1), '');
+        $files = array_map(fn ($key) => $this->file($key), $keys);
+
+        (new S3Sizes())->fill($files);
+
+        $this->assertCount(1, $this->requests);
+    }
+
+    public function test_stops_listing_at_its_deadline()
+    {
+        $files = [$this->file('f/a'), $this->file('f/b')];
+
+        (new S3Sizes(0.0))->fill($files);
+
+        $this->assertSame([null, null], $this->sizes($files));
+        $this->assertCount(0, $this->requests);
+    }
+
+    public function test_skips_a_subclass_that_presigns_differently()
+    {
+        $files = array_map(fn ($key) => (new class("s3://bucket/{$key}") extends S3File {
+            protected function presign(string $operation, array $args): \Psr\Http\Message\RequestInterface
+            {
+                return parent::presign($operation, $args + ['VersionId' => 'v1']);
+            }
+        })->setS3Client($this->client), ['f/a', 'f/b']);
+
+        (new S3Sizes())->fill($files);
+
+        $this->assertCount(0, $this->requests);
+    }
+
+    public function test_the_local_driver_does_not_list()
+    {
+        $zip = (new Builder())->add($this->file('f/a'), 'a')->add($this->file('f/b'), 'b');
+
+        $entries = ListBuilder::files($zip);
+
+        $this->assertSame([], array_column($entries, 'size'));
+        $this->assertCount(0, $this->requests);
     }
 
     public function test_matches_keys_with_spaces_plus_signs_and_ampersands_exactly()
@@ -264,8 +333,9 @@ class S3SizesTest extends TestCase
         $this->assertCount(0, $this->requests);
     }
 
-    public function test_the_list_carries_the_sizes()
+    public function test_the_list_carries_the_sizes_for_the_service_driver()
     {
+        config(['zipstream.handoff.driver' => 'service']);
         $this->replies[] = $this->listing(['f/a' => 11, 'f/b' => 22]);
         $zip = (new Builder())->add($this->file('f/a'), 'a')->add($this->file('f/b'), 'b');
 

@@ -445,7 +445,7 @@ Everything in the section above applies. A Worker also has limits of its own:
 - It uploads at most 100 MiB. A bigger cache is skipped and the download goes on. A bigger save comes back to the app, and PHP saves the zip.
 - It gives a cache at most 15 seconds to finish after the customer disconnects. A cache that takes longer fails, and `ZipHandoffComplete` reports it.
 - It takes a list of at most 32 MiB, or about 20,000 to 50,000 files.
-- Each file without a size costs the Worker a lookup. The package lists sizes for S3 files that share a folder, which needs `s3:ListBucket` on the bucket. Set sizes yourself when you have them, as in [Specify your own filesizes](#specify-your-own-filesizes).
+- Each file without a size costs the Worker a lookup. The package lists sizes for S3 files that share a folder, which needs `s3:ListBucket` on the bucket. Without it, the Worker looks each size up. Set sizes yourself when you have them, as in [Specify your own filesizes](#specify-your-own-filesizes).
 
 ### Cache and save
 
@@ -492,7 +492,7 @@ In `ZipHandoffComplete`, the Builder is rebuilt from a snapshot in your cache. I
 ### Limits
 
 - A presigned S3 URL stops working when the credentials that signed it expire. EC2 instance-role credentials can expire in under an hour, so a very long download can fail partway.
-- The server needs a size for every file, and looks up any the list doesn't give. Before it hands a zip off, the package fills in sizes for S3 files that share a folder with one listing per 1,000 files. If a URL gives no length, the zip streams with PHP.
+- The server needs a size for every file, and looks up any the list doesn't give. With the service driver, the package first fills in sizes for S3 files that share a folder, with one listing per 1,000 files and at most 10 seconds in all. If a URL gives no length, the zip streams with PHP.
 - S3 takes at most 5 GB in one upload, as it does from PHP. A bigger zip isn't cached, though the download goes on, and a bigger save throws a `HandoffSaveFailedException`.
 - S3 drops an upload that sends nothing for about 20 seconds. A cache is written only as fast as the customer downloads, so a customer who pauses can make an S3 cache fail. A local cache doesn't have this problem.
 
