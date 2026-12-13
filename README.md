@@ -20,12 +20,12 @@ Your code stays the same. Leave it as is, and PHP builds the zip in the request.
 return Zip::create('photos.zip', $files)->handoff();
 ```
 
-| | Where the zip is built | Best for | The PHP worker during the download |
+| | Where the zip is built | Best for | Why choose it |
 |---|---|---|---|
-| **PHP** (the default) | In the request, with ZipStream-PHP | Any app, with nothing to set up | Busy until the last byte |
-| **Go on the app's server** | [zipstream-server](https://github.com/stechstudio/zipstream-server), next to the app, behind the site's nginx | Apps on your own servers, such as with Forge, Ploi or Vito | Free in milliseconds |
-| **Go as a service** | zipstream-server on a box of its own, serving any number of apps | Hosts where you can't change nginx, or many apps sharing one service | Free in milliseconds |
-| **Cloudflare Worker** | [zipstream-worker](https://github.com/stechstudio/zipstream-worker), on Cloudflare | Laravel Cloud, or any app that would rather not run a server | Free in milliseconds |
+| **PHP** (the default) | In the request, with ZipStream-PHP | Any app, with nothing to set up | Simplicity. Nothing to install or run, and it works everywhere. |
+| **Go on the app's server** | [zipstream-server](https://github.com/stechstudio/zipstream-server), next to the app, behind the site's nginx | Apps on your own servers, such as with Forge, Ploi or Vito | Less CPU and memory, and PHP is free in milliseconds. It runs beside the app, so there's nothing new to host. |
+| **Cloudflare Worker** | [zipstream-worker](https://github.com/stechstudio/zipstream-worker), on Cloudflare | Laravel Cloud, or any app that would rather not run a server | Takes zip work off your web servers entirely. Cloudflare builds and sends every zip, and there's no server to run. |
+| **Go as a service** | zipstream-server on a box of its own, serving any number of apps | Hosts where you can't change nginx, or many apps sharing one service | Takes zip work off your web servers too, where a Worker isn't a good fit: caches or saves over 100 MiB, lists over 32 MiB, or no Cloudflare account. |
 
 ### Why hand off
 
