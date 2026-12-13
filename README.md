@@ -494,6 +494,16 @@ Everything in [Set up Go as a service](#set-up-go-as-a-service) applies. A Worke
 - It takes a list of at most 32 MiB, or about 20,000 to 50,000 files.
 - Each file without a size costs the Worker a lookup. The package lists sizes for S3 files that share a folder, which needs `s3:ListBucket` on the bucket. Without it, the Worker looks each size up. Set sizes yourself when you have them, as in [Specify your own filesizes](#specify-your-own-filesizes).
 
+### Build the zip near your files
+
+Whatever builds the zip reads every file from your bucket, one request per file. Run it in the bucket's region, and each request is a short hop. Run it far away, and a zip of many files spends most of its time waiting on round trips.
+
+- **Go on the app's server:** the server reads from wherever the app runs. Keep the app in the bucket's region.
+- **Go as a service:** put the service box in the bucket's region.
+- **Cloudflare Worker:** Cloudflare runs a Worker near the visitor unless told otherwise. For files in S3, add a placement hint with the bucket's region, as in [Run it near your files](https://github.com/stechstudio/zipstream-worker#run-it-near-your-files). In our tests that halved the time for zips of many files, and naming the wrong region made them about three times slower than no hint, in one run.
+
+If your files are in more than one region, run a service or Worker in each, and point each app at the one near its files.
+
 ### Cache and save
 
 `cache()`, `cacheToDisk()`, `saveTo()` and `saveToDisk()` work with `handoff()`. The server writes the zip to the local file or S3 object itself.
