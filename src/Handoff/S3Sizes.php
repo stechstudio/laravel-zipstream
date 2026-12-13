@@ -2,7 +2,6 @@
 
 namespace STS\ZipStream\Handoff;
 
-use Aws\Exception\AwsException;
 use Aws\S3\S3Client;
 use GuzzleHttp\Promise\Coroutine;
 use GuzzleHttp\Promise\Each;
@@ -21,7 +20,7 @@ class S3Sizes
     /** Listings running at once. */
     public const CONCURRENCY = 8;
 
-    /** Files one page must be able to size, on average, to be worth another page. */
+    /** Files a page must size for the next page to be worth fetching. */
     public const FILES_PER_PAGE = 100;
 
     /**
@@ -38,11 +37,9 @@ class S3Sizes
         $failed = null;
         $listings = (function () use ($groups, &$failed) {
             foreach ($groups as $group) {
+                // A failed listing leaves its files for the server, whatever went wrong.
                 yield Coroutine::of(fn () => $this->list(...$group))
                     ->otherwise(function ($e) use (&$failed) {
-                        if (!$e instanceof AwsException) {
-                            throw $e;
-                        }
                         $failed ??= $e;
                     });
             }
@@ -51,7 +48,8 @@ class S3Sizes
         Each::ofLimit($listings, self::CONCURRENCY)->wait();
 
         if ($failed) {
-            Log::info("zipstream: couldn't list S3 file sizes, the hand-off server will look them up", ['error' => $failed->getMessage()]);
+            $error = $failed instanceof \Throwable ? $failed->getMessage() : (string) json_encode($failed);
+            Log::info("zipstream: couldn't list S3 file sizes, the hand-off server will look them up", ['error' => $error]);
         }
     }
 
@@ -72,11 +70,11 @@ class S3Sizes
             $folder = ($slash = strrpos($key, '/')) === false ? '' : substr($key, 0, $slash + 1);
             $id = spl_object_id($client)."\0{$bucket}\0{$folder}";
 
-            $groups[$id] ??= [$client, $bucket, []];
-            $groups[$id][2][$key][] = $file;
+            $groups[$id] ??= [$client, $bucket, $folder, []];
+            $groups[$id][3][$key][] = $file;
         }
 
-        return array_values(array_filter($groups, fn ($group) => count($group[2]) > 1 || count(reset($group[2])) > 1));
+        return array_values(array_filter($groups, fn ($group) => count($group[3]) > 1 || count(reset($group[3])) > 1));
     }
 
     /**
@@ -97,53 +95,41 @@ class S3Sizes
     }
 
     /**
-     * List the group's keys in order, from its first key to just past its last.
+     * List the folder in key order, from the group's first key to just past its last,
+     * and stop early once a page sizes too few files to be worth the next.
      *
      * @param  array<string, S3File[]>  $wanted
      */
-    protected function list(S3Client $client, string $bucket, array $wanted): \Generator
+    protected function list(S3Client $client, string $bucket, string $folder, array $wanted): \Generator
     {
         $keys = array_map('strval', array_keys($wanted));
         sort($keys, SORT_STRING);
-        $first = $keys[0];
         $last = end($keys);
-        $prefix = $this->commonPrefix($first, $last);
 
-        $params = ['Bucket' => $bucket, 'Prefix' => $prefix];
-        if (strlen($first) > strlen($prefix)) {
-            // Lists from $first itself: every key after its prefix.
-            $params['StartAfter'] = substr($first, 0, -1);
+        // Starts at the first key: StartAfter is that key less its last character,
+        // cut between characters so it stays valid UTF-8.
+        $params = ['Bucket' => $bucket, 'Prefix' => $folder];
+        if (strlen($keys[0]) > strlen($folder)) {
+            $params['StartAfter'] = mb_substr($keys[0], 0, -1, 'UTF-8');
         }
 
-        // The first page often starts short of a full one, so allow one more.
-        $pages = 1 + (int) ceil(count($keys) / self::FILES_PER_PAGE);
-
-        for ($page = 0; $page < $pages; $page++) {
+        while (true) {
             $result = yield $client->listObjectsV2Async($params);
             $seen = null;
+            $sized = 0;
 
             foreach ($result['Contents'] ?? [] as $object) {
                 $seen = (string) $object['Key'];
                 foreach ($wanted[$seen] ?? [] as $file) {
                     $file->setFilesize((int) $object['Size']);
+                    $sized++;
                 }
             }
 
-            if (!$result['IsTruncated'] || $seen === null || strcmp($seen, $last) >= 0) {
+            if (!$result['IsTruncated'] || $seen === null || strcmp($seen, $last) >= 0 || $sized < self::FILES_PER_PAGE) {
                 return;
             }
             $params['ContinuationToken'] = $result['NextContinuationToken'];
         }
-    }
-
-    protected function commonPrefix(string $a, string $b): string
-    {
-        $n = min(strlen($a), strlen($b));
-        $i = 0;
-        while ($i < $n && $a[$i] === $b[$i]) {
-            $i++;
-        }
-
-        return substr($a, 0, $i);
     }
 }

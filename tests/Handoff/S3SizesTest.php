@@ -109,15 +109,63 @@ class S3SizesTest extends TestCase
 
     public function test_pages_until_past_the_last_key_it_needs()
     {
-        $this->replies[] = $this->listing(['f/a' => 1, 'f/b' => 2], 'tok1');
-        $this->replies[] = $this->listing(['f/c' => 3, 'f/d' => 4], 'tok2');
-        $files = [$this->file('f/a'), $this->file('f/d')];
+        $page = [];
+        for ($i = 0; $i < 1000; $i++) {
+            $page[sprintf('f/%04d', $i)] = $i;
+        }
+        $this->replies[] = $this->listing($page, 'tok1');
+        $this->replies[] = $this->listing(['f/1500' => 7], 'tok2');
+        $files = array_map(fn ($key) => $this->file($key), [...array_keys($page), 'f/1500']);
 
         (new S3Sizes())->fill($files);
 
-        $this->assertSame([1, 4], $this->sizes($files));
+        $this->assertSame([...array_values($page), 7], $this->sizes($files));
         $this->assertCount(2, $this->requests);
         $this->assertSame('tok1', $this->requests[1][1]['continuation-token']);
+    }
+
+    public function test_stops_after_a_page_that_sizes_few_files()
+    {
+        for ($i = 0; $i < 5; $i++) {
+            $this->replies[] = $this->listing([sprintf('f/%03d', $i * 100) => 1, sprintf('f/%03dx', $i * 100) => 1], "tok{$i}");
+        }
+        $files = array_map(fn ($i) => $this->file(sprintf('f/%03d', $i * 100)), range(0, 4));
+
+        (new S3Sizes())->fill($files);
+
+        $this->assertSame([1, null, null, null, null], $this->sizes($files));
+        $this->assertCount(1, $this->requests);
+    }
+
+    public function test_lists_the_folder_and_starts_on_a_character_boundary()
+    {
+        $this->replies[] = $this->listing(['ü/è' => 2, 'ü/é' => 1]);
+        $files = [$this->file('ü/é'), $this->file('ü/è')];
+
+        (new S3Sizes())->fill($files);
+
+        $this->assertSame([1, 2], $this->sizes($files));
+        $query = $this->requests[0][1];
+        $this->assertSame('ü/', $query['prefix']);
+        $this->assertSame('ü/', $query['start-after']);
+        $this->assertTrue(mb_check_encoding($query['start-after'], 'UTF-8'));
+    }
+
+    public function test_leaves_files_unsized_when_a_listing_fails_in_any_way()
+    {
+        $files = [$this->file('f/a'), $this->file('f/b')];
+        $sizes = new class extends S3Sizes {
+            protected function list(S3Client $client, string $bucket, string $folder, array $wanted): \Generator
+            {
+                yield \GuzzleHttp\Promise\Create::promiseFor(null);
+                throw new \RuntimeException('boom');
+            }
+        };
+
+        $sizes->fill($files);
+
+        $this->assertSame([null, null], $this->sizes($files));
+        Log::shouldHaveReceived('info')->once()->withArgs(fn ($message, $context) => $context['error'] === 'boom');
     }
 
     public function test_stops_paging_once_past_the_last_key_it_needs()
@@ -129,19 +177,6 @@ class S3SizesTest extends TestCase
 
         $this->assertSame([1, 2], $this->sizes($files));
         $this->assertCount(1, $this->requests);
-    }
-
-    public function test_stops_after_a_page_limit_tied_to_how_many_files_it_needs()
-    {
-        for ($i = 0; $i < 5; $i++) {
-            $this->replies[] = $this->listing(["f/b{$i}" => 1], "tok{$i}");
-        }
-        $files = [$this->file('f/a'), $this->file('f/z')];
-
-        (new S3Sizes())->fill($files);
-
-        $this->assertSame([null, null], $this->sizes($files));
-        $this->assertCount(2, $this->requests);
     }
 
     public function test_leaves_a_file_the_listing_does_not_return_unsized()
