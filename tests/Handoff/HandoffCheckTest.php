@@ -259,6 +259,58 @@ class HandoffCheckTest extends TestCase
         $this->assertSame('https://zips.test/zips/abc', (string) $this->history[2]['request']->getUri());
     }
 
+    protected function primaryPasses(): void
+    {
+        $this->mock->append(
+            $this->serviceHealthy(),
+            new Response(302, ['Location' => 'https://zips.test/zips/abc']),
+            new Response(200, ['X-Zipstream-Server' => '1.2.1'], 'PK'),
+        );
+    }
+
+    public function test_service_checks_the_fallback()
+    {
+        $this->useService();
+        config(['zipstream.handoff.service.fallback_url' => 'https://big.test', 'zipstream.handoff.key' => 'app1']);
+        $this->primaryPasses();
+        $this->mock->append($this->serviceHealthy(), new Response(201, [], json_encode(['id' => 'x', 'size' => 22, 'sizes' => []])));
+
+        $this->artisan('zipstream:handoff-check')
+            ->expectsOutputToContain('Fallback: https://big.test answered and accepted a signed list.')
+            ->assertExitCode(0);
+
+        $this->assertSame('https://big.test/health', (string) $this->history[3]['request']->getUri());
+        $post = $this->history[4]['request'];
+        $this->assertSame('POST', $post->getMethod());
+        $this->assertSame('https://big.test/zips', (string) $post->getUri());
+        $this->assertSame(['v' => 1, 'key' => 'app1', 'files' => []], json_decode((string) $post->getBody(), true));
+        $this->assertNotSame('', $post->getHeaderLine('X-Zipstream-Signature'));
+    }
+
+    public function test_service_fallback_unreachable_fails()
+    {
+        $this->useService();
+        config(['zipstream.handoff.service.fallback_url' => 'https://big.test']);
+        $this->primaryPasses();
+        $this->mock->append(new ConnectException('cURL error 7: Failed to connect', new Request('GET', '/health')));
+
+        $this->artisan('zipstream:handoff-check')
+            ->expectsOutputToContain("Fallback: can't reach https://big.test")
+            ->assertExitCode(1);
+    }
+
+    public function test_service_fallback_with_wrong_secret_fails()
+    {
+        $this->useService();
+        config(['zipstream.handoff.service.fallback_url' => 'https://big.test']);
+        $this->primaryPasses();
+        $this->mock->append($this->serviceHealthy(), new Response(401, [], json_encode(['error' => 'bad_signature', 'message' => 'bad signature'])));
+
+        $this->artisan('zipstream:handoff-check')
+            ->expectsOutputToContain('same key and secret')
+            ->assertExitCode(1);
+    }
+
     public function test_service_needs_a_url()
     {
         $this->useService();
