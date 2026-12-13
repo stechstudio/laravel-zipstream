@@ -27,7 +27,8 @@ class ServiceDriver implements HandoffDriver
      */
     protected const MISCONFIGURED = [6, 35, 51, 58, 60, 77, 83, 90, 91];
 
-    public function __construct(protected ClientInterface $http)
+    /** $baseUrl is the service's address; null means ZIPSTREAM_HANDOFF_URL. */
+    public function __construct(protected ClientInterface $http, protected ?string $baseUrl = null)
     {
     }
 
@@ -134,7 +135,7 @@ class ServiceDriver implements HandoffDriver
 
     protected function url(): string
     {
-        return rtrim((string) config('zipstream.handoff.service.url'), '/');
+        return rtrim((string) ($this->baseUrl ?? config('zipstream.handoff.service.url')), '/');
     }
 
     protected function options(): array

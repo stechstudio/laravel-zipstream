@@ -55,6 +55,8 @@ return [
         'service'       => [
             // The hand-off service's address, such as https://zips.example.com. Needs ZIPSTREAM_HANDOFF_SECRET too.
             'url' => env('ZIPSTREAM_HANDOFF_URL'),
+            // A second service for zips the first refuses for its limits, such as a Go service behind a Cloudflare Worker. Same key and secret.
+            'fallback_url' => env('ZIPSTREAM_HANDOFF_FALLBACK_URL'),
         ],
     ],
 ];

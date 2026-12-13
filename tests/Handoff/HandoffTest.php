@@ -297,6 +297,239 @@ class HandoffTest extends TestCase
         Event::assertDispatched(ZipHandedOff::class);
     }
 
+    protected function useFallback(): void
+    {
+        $this->useService();
+        config(['zipstream.handoff.service.fallback_url' => 'https://big.test/']);
+    }
+
+    protected function tooLarge(): Response
+    {
+        return new Response(422, [], json_encode(['error' => 'too_large', 'message' => "zip is 9 bytes in 1 files; a Cloudflare Worker can't build it within its CPU limit"]));
+    }
+
+    /** A target on another box, as the service driver needs. $max is its max_size. */
+    protected function remoteTarget(string $path, ?int $max = null): LocalFile
+    {
+        return new class($path, $max) extends LocalFile {
+            public function __construct(string $path, protected ?int $max)
+            {
+                parent::__construct($path);
+            }
+
+            public function toHandoffTarget(): array
+            {
+                return ['url' => 'https://bucket.test/out.zip'] + ($this->max === null ? [] : ['max_size' => $this->max]);
+            }
+        };
+    }
+
+    protected function skippedCache(int $size = 200): Response
+    {
+        return new Response(201, [], json_encode(['id' => 'abc', 'size' => $size, 'sizes' => [5], 'cache' => ['status' => 'failed', 'error' => 'a Cloudflare Worker can upload at most 104857600']]));
+    }
+
+    protected function fallbackCreated(): Response
+    {
+        return new Response(201, [], json_encode(['id' => 'big1', 'size' => 999, 'sizes' => [5]]));
+    }
+
+    public function test_too_large_goes_to_the_fallback()
+    {
+        $this->useFallback();
+        $this->mock->append($this->tooLarge(), $this->fallbackCreated());
+
+        $response = $this->zip()->response();
+
+        $this->assertSame('https://big.test/zips/big1', $response->headers->get('Location'));
+        $this->assertSame('https://big.test/zips', (string) $this->history[1]['request']->getUri());
+        $this->assertSame((string) $this->history[0]['request']->getBody(), (string) $this->history[1]['request']->getBody());
+        $this->assertSame($this->history[0]['request']->getHeaderLine('X-Zipstream-Signature'), $this->history[1]['request']->getHeaderLine('X-Zipstream-Signature'));
+        $this->assertCount(0, $this->handler->reported);
+        $this->assertSame('photos.zip', Cache::get('zipstream:handoff:big1')['name']);
+    }
+
+    public function test_other_refusals_skip_the_fallback()
+    {
+        $this->useFallback();
+        $this->mock->append(new Response(401, [], json_encode(['error' => 'bad_signature', 'message' => 'nope'])));
+
+        $this->assertStreamsWithPhp($this->zip()->response());
+
+        $this->assertCount(1, $this->history);
+        $this->assertCount(1, $this->handler->reported);
+    }
+
+    public function test_fallback_unreachable_streams_with_php()
+    {
+        $this->useFallback();
+        $this->mock->append($this->tooLarge(), new ConnectException('Connection refused', new Request('POST', '/zips')));
+
+        $response = $this->zip()->response();
+
+        $this->assertFalse($response->headers->has('Location'));
+        $this->assertCount(2, $this->history);
+        $this->assertCount(0, $this->handler->reported);
+        Log::shouldHaveReceived('warning')->atLeast()->once();
+    }
+
+    public function test_fallback_refusal_streams_with_php()
+    {
+        $this->useFallback();
+        $this->mock->append($this->tooLarge(), $this->tooLarge());
+
+        $response = $this->zip()->response();
+
+        $this->assertFalse($response->headers->has('Location'));
+        $this->assertCount(2, $this->history);
+        $this->assertCount(0, $this->handler->reported);
+        Log::shouldHaveReceived('warning')->atLeast()->once();
+    }
+
+    public function test_too_large_without_fallback_warns()
+    {
+        $this->useService();
+        $this->mock->append($this->tooLarge());
+
+        $response = $this->zip()->response();
+
+        $this->assertFalse($response->headers->has('Location'));
+        $this->assertCount(0, $this->handler->reported);
+        Log::shouldHaveReceived('warning')->once()->withArgs(fn ($message, $context) => str_contains($context['error'], 'CPU limit'));
+    }
+
+    public function test_skipped_cache_goes_to_the_fallback()
+    {
+        $this->useFallback();
+        $this->mock->append($this->skippedCache(), $this->fallbackCreated());
+
+        $response = $this->zip()->cache($this->remoteTarget($this->saveDir().'/c.zip'))->response();
+
+        $this->assertSame('https://big.test/zips/big1', $response->headers->get('Location'));
+    }
+
+    public function test_skipped_cache_over_target_max_uses_primary()
+    {
+        $this->useFallback();
+        $this->mock->append($this->skippedCache(200));
+
+        $response = $this->zip()->cache($this->remoteTarget($this->saveDir().'/c.zip', 100))->response();
+
+        $this->assertSame('https://zips.test/zips/abc', $response->headers->get('Location'));
+        $this->assertCount(1, $this->history);
+    }
+
+    public function test_skipped_cache_keeps_primary_ticket_when_fallback_fails()
+    {
+        $this->useFallback();
+        $this->mock->append($this->skippedCache(), new ConnectException('Connection refused', new Request('POST', '/zips')));
+
+        $response = $this->zip()->cache($this->remoteTarget($this->saveDir().'/c.zip'))->response();
+
+        $this->assertSame('https://zips.test/zips/abc', $response->headers->get('Location'));
+        $this->assertSame('photos.zip', Cache::get('zipstream:handoff:abc')['name']);
+        $this->assertCount(0, $this->handler->reported);
+        Log::shouldHaveReceived('warning')->atLeast()->once();
+    }
+
+    public function test_save_over_worker_limit_goes_to_the_fallback()
+    {
+        $this->useFallback();
+        $this->mock->append(
+            new Response(422, [], json_encode(['error' => 'target_too_large', 'message' => 'a Cloudflare Worker can upload at most 104857600', 'size' => 209715200])),
+            new Response(201, [], json_encode(['id' => 'big1', 'size' => 209715200, 'sizes' => [5]])),
+        );
+        $dir = $this->saveDir();
+
+        $this->assertSame(209715200, $this->zip()->saveTo($this->remoteTarget($dir.'/photos.zip')));
+
+        $this->assertSame('https://big.test/zips', (string) $this->history[1]['request']->getUri());
+        $this->assertFileDoesNotExist($dir.'/photos.zip');
+    }
+
+    public function test_save_refused_by_both_saves_with_php()
+    {
+        $this->useFallback();
+        $refusal = fn () => new Response(422, [], json_encode(['error' => 'target_too_large', 'message' => 'at most 5', 'size' => 6]));
+        $this->mock->append($refusal(), $refusal());
+        $dir = $this->saveDir();
+
+        $this->zip()->saveTo($this->remoteTarget($dir.'/photos.zip'));
+
+        $this->assertCount(2, $this->history);
+        $this->assertSavedWithPhp($dir);
+        $this->assertCount(0, $this->handler->reported);
+    }
+
+    public function test_fallback_save_failure_throws()
+    {
+        $this->useFallback();
+        $this->mock->append(
+            new Response(422, [], json_encode(['error' => 'target_too_large', 'message' => 'at most 5', 'size' => 6])),
+            new Response(502, [], json_encode(['error' => 'save_failed', 'message' => 'open b: 404'])),
+        );
+        $dir = $this->saveDir();
+
+        try {
+            $this->zip()->saveTo($this->remoteTarget($dir.'/photos.zip'));
+            $this->fail('no exception');
+        } catch (HandoffSaveFailedException $e) {
+            $this->assertStringContainsString('open b: 404', $e->getMessage());
+        }
+        $this->assertFileDoesNotExist($dir.'/photos.zip');
+    }
+
+    public function test_bad_fallback_url_is_a_config_error()
+    {
+        $this->useFallback();
+
+        foreach (['https://zips.example.com:80443', 'zips.example.com'] as $url) {
+            config(['zipstream.handoff.service.fallback_url' => $url]);
+
+            try {
+                $this->zip()->response();
+                $this->fail("no exception for {$url}");
+            } catch (HandoffNotConfiguredException $e) {
+                $this->assertStringContainsString('ZIPSTREAM_HANDOFF_FALLBACK_URL', $e->getMessage());
+            }
+        }
+        $this->assertCount(0, $this->history);
+    }
+
+    public function test_skipped_cache_reports_a_fallback_with_the_wrong_secret()
+    {
+        $this->useFallback();
+        $this->mock->append($this->skippedCache(), new Response(401, [], json_encode(['error' => 'bad_signature', 'message' => 'nope'])));
+
+        $response = $this->zip()->cache($this->remoteTarget($this->saveDir().'/c.zip'))->response();
+
+        $this->assertSame('https://zips.test/zips/abc', $response->headers->get('Location'));
+        $this->assertCount(1, $this->handler->reported);
+        $this->assertSame('bad_signature', $this->handler->reported[0]->errorCode);
+    }
+
+    public function test_skipped_cache_reports_a_fallback_tls_failure()
+    {
+        $this->useFallback();
+        $this->mock->append($this->skippedCache(), new ConnectException('cURL error 60: SSL certificate problem', new Request('POST', '/zips')));
+
+        $response = $this->zip()->cache($this->remoteTarget($this->saveDir().'/c.zip'))->response();
+
+        $this->assertSame('https://zips.test/zips/abc', $response->headers->get('Location'));
+        $this->assertCount(1, $this->handler->reported);
+        $this->assertStringContainsString('cURL error 60', $this->handler->reported[0]->getMessage());
+    }
+
+    public function test_local_driver_ignores_fallback_url()
+    {
+        config(['zipstream.handoff.service.fallback_url' => 'https://big.test']);
+
+        $this->assertNull(Handoff::fallback());
+
+        $this->useFallback();
+        $this->assertNotNull(Handoff::fallback());
+    }
+
     public function test_service_unavailable_warns_and_streams_with_php()
     {
         $this->useService();

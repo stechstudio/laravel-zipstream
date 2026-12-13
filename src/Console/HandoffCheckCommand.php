@@ -6,9 +6,11 @@ use GuzzleHttp\Exception\GuzzleException;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\URL;
 use STS\ZipStream\Contracts\HandoffDriver;
+use STS\ZipStream\Exceptions\HandoffRefusedException;
 use STS\ZipStream\Exceptions\HandoffUnavailableException;
 use STS\ZipStream\Handoff\Handoff;
 use STS\ZipStream\Handoff\Server;
+use STS\ZipStream\Handoff\Signature;
 
 class HandoffCheckCommand extends Command
 {
@@ -180,6 +182,46 @@ class HandoffCheckCommand extends Command
         }
 
         $this->components->info('Download: the app redirected to the service, and the service sent the zip.');
+
+        return $this->checkFallback();
+    }
+
+    /**
+     * Check that the fallback service answers and takes a list signed with this app's key
+     * and secret. The check route's tiny zip always goes to the primary, so nothing downloads.
+     */
+    protected function checkFallback(): int
+    {
+        if (!$fallback = Handoff::fallback()) {
+            return self::SUCCESS;
+        }
+
+        $url = rtrim((string) config('zipstream.handoff.service.fallback_url'), '/');
+
+        try {
+            $health = $fallback->health();
+        } catch (GuzzleException|HandoffUnavailableException $e) {
+            return $this->failed("Fallback: can't reach {$url}.", [$e->getMessage()]);
+        }
+
+        if (!in_array(1, $health['versions'] ?? [], true)) {
+            return $this->failed('Fallback: it does not accept protocol version 1. Upgrade zipstream-server.');
+        }
+
+        $body = json_encode(['v' => 1, 'key' => (string) config('zipstream.handoff.key'), 'files' => []], JSON_UNESCAPED_SLASHES);
+
+        try {
+            $fallback->create($body, Signature::headers(Handoff::secret(), $body));
+        } catch (HandoffRefusedException $e) {
+            return $this->failed("Fallback: {$url} refused a signed list.", [
+                $e->getMessage(),
+                'Give the fallback service the same key and secret as this app uses for the primary.',
+            ]);
+        } catch (GuzzleException|HandoffUnavailableException $e) {
+            return $this->failed("Fallback: can't reach {$url}.", [$e->getMessage()]);
+        }
+
+        $this->components->info("Fallback: {$url} answered and accepted a signed list.");
 
         return self::SUCCESS;
     }
