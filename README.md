@@ -12,6 +12,32 @@ A fast and simple streaming zip file downloader for Laravel.
 - Calculates the zip filesize up front for the `Content-Length` header. The user gets an accurate download time estimate in their browser.
 - Built on top of the excellent [ZipStream-PHP](https://github.com/maennchen/ZipStream-PHP) library.
 
+## Four ways to build the zip
+
+Your code stays the same. Leave it as is, and PHP builds the zip in the request. Add `handoff()`, and the package passes the file list to a faster builder, which streams the zip to the customer instead:
+
+```php
+return Zip::create('photos.zip', $files)->handoff();
+```
+
+| | Where the zip is built | Best for | The PHP worker during the download |
+|---|---|---|---|
+| **PHP** (the default) | In the request, with ZipStream-PHP | Any app, with nothing to set up | Busy until the last byte |
+| **Go on the app's server** | [zipstream-server](https://github.com/stechstudio/zipstream-server), next to the app, behind the site's nginx | Apps on your own servers, such as with Forge, Ploi or Vito | Free in milliseconds |
+| **Go as a service** | zipstream-server on a box of its own, serving any number of apps | Hosts where you can't change nginx, or many apps sharing one service | Free in milliseconds |
+| **Cloudflare Worker** | [zipstream-worker](https://github.com/stechstudio/zipstream-worker), on Cloudflare | Laravel Cloud, or any app that would rather not run a server | Free in milliseconds |
+
+### Why hand off
+
+- **Free up PHP workers.** A PHP download holds a worker until the last byte. A 5 GB zip going to a customer at 2 MB/s holds one for about 40 minutes, while page requests wait on the rest of the pool. A handed-off download frees the worker in a few milliseconds.
+- **Use less CPU.** On Linux, PHP used 4 to 6 CPU seconds per GB of zip, and Go used 2 to 2.5. The Worker uses about 2.4, on Cloudflare's machines rather than yours.
+- **Use far less memory.** Each PHP download added about 6 MB, on top of a worker that took 85 MB in a bare Laravel app and takes more in a real one. Go added under 1 MB per download, and stayed under 50 MB in all with 40 downloads at once.
+- **Finish zips of many files sooner.** Go and the Worker open the next file while the current one streams; PHP opens files one at a time. Over a home connection, a typical zip finished 2 to 3 times sooner, and a 2,000-file zip 14 times sooner. Inside AWS, where each request to S3 is quicker, the gap narrows.
+- **Pay less.** Zip downloads stop deciding how big your PHP servers must be, since one small Go process serves them all. The Worker needs Cloudflare's Workers Paid plan, $5 a month, which covers about 12 TB of zips. Cloudflare doesn't charge for the Worker's bandwidth, and R2 charges no egress fees. Laravel Cloud's object storage is built on R2, so the Worker suits Laravel Cloud apps well.
+- **Keep PHP as the fallback.** If the builder is down or can't be reached, the package logs a warning and PHP streams the zip. A zip the builder can't take, such as one with compression or a `then()` callback, throws an exception that says why, so you find out while testing.
+
+The PHP and Go figures come from benchmarks of laravel-zipstream 5.11 against the Go prototype of zipstream-server, both reading real S3, on a 6-core Linux box. Handed-off zips are stored without compression, which suits photos, videos and archives, since they don't compress anyway. [Hand off the zip](#hand-off-the-zip) has the setup for each builder.
+
 ## Upgrading
 
 Upgrading from version 4? Make sure to look at the release notes for version 5. There are some breaking changes.
@@ -325,9 +351,15 @@ public function boot()
 
 Your custom type will be checked before the built-in types, so you can even override default behavior by matching the same source patterns.
 
-## Hand off downloads to zipstream-server
+<a name="hand-off-downloads-to-zipstream-server"></a>
 
-A big zip can keep a PHP worker busy for minutes. Call `handoff()` and the package sends the file list to [zipstream-server](https://github.com/stechstudio/zipstream-server), a small Go server. nginx then streams the zip from that server, and the PHP worker is free in milliseconds. The server runs on the app's box, or on a box of its own for hosts like Laravel Cloud where you can't change nginx (see [Run the server on its own box](#run-the-server-on-its-own-box)). The server reads S3, URL and local files directly, using about a third of the CPU and under 1 MB of memory per download.
+## Hand off the zip
+
+Call `handoff()`, and the package sends the zip's file list to one of three builders, as compared in [Four ways to build the zip](#four-ways-to-build-the-zip):
+
+- [Go on the app's server](#set-up-go-on-the-apps-server): [zipstream-server](https://github.com/stechstudio/zipstream-server) runs next to the app, and nginx streams the zip from it. It reads S3, URL and local files directly.
+- [Go as a service](#set-up-go-as-a-service): zipstream-server runs on a box of its own, and the app redirects the customer to it.
+- [Cloudflare Worker](#set-up-the-cloudflare-worker): [zipstream-worker](https://github.com/stechstudio/zipstream-worker) runs on Cloudflare, and the app redirects the customer to it.
 
 ```php
 return Zip::create('photos.zip', $files)
@@ -337,7 +369,7 @@ return Zip::create('photos.zip', $files)
 
 The zip holds the same files, names and comments as one PHP would build. If the server is down, the package logs a warning and streams the zip with PHP as before.
 
-### Set it up
+### Set up Go on the app's server
 
 1. Install the server. This downloads the right build for the machine, checks it against the release's checksums, and prints the next two steps:
 
@@ -396,7 +428,9 @@ A reload doesn't drop anything. The server starts a new worker on the same socke
 
 Stopping or restarting the daemon doesn't cut off downloads either. The server stops taking new ones at once, and the downloads in progress run to the end. So a deploy that restarts every daemon on the site, as Forge and Vito can, is safe. The old server's last log lines go missing, because the daemon manager stops reading its output, but its downloads and callbacks finish. `zipstream:status` counts the downloads older servers are still finishing.
 
-### Run the server on its own box
+<a name="run-the-server-on-its-own-box"></a>
+
+### Set up Go as a service
 
 The setup above needs the server on the app's box and a block in the site's nginx config. Where you can't change nginx, as on Laravel Cloud, run the server on a box of its own and use the service driver. The app redirects the customer to the service, and the service streams the zip.
 
@@ -429,18 +463,31 @@ If the app runs on more than one instance, use a shared cache store, such as Red
 
 If the service is down, or the nginx in front of it answers 502, 503 or 504, the package logs a warning and PHP streams the zip. `saveTo()` falls back the same way, except on a 504 or a connection lost after the app sent the list: the service may still be writing, so it throws a `HandoffSaveFailedException`. A DNS or certificate error also goes to your exception handler, since it won't fix itself. `zipstream:install`, `serve`, `reload` and `status` are for the local driver and don't run with the service driver.
 
-### Run the service on a Cloudflare Worker
+<a name="run-the-service-on-a-cloudflare-worker"></a>
 
-[zipstream-worker](https://github.com/stechstudio/zipstream-worker) speaks the same protocol as the service, so you can deploy it to Cloudflare instead of running a box. Set it up with its README, then point the service driver at it:
+### Set up the Cloudflare Worker
 
-```bash
-ZIPSTREAM_HANDOFF_DRIVER=service
-ZIPSTREAM_HANDOFF_URL=https://zipstream-worker.example.workers.dev
-ZIPSTREAM_HANDOFF_KEY=myapp      # this app's key in the Worker's ZIPSTREAM_APPS secret
-ZIPSTREAM_HANDOFF_SECRET=...     # this app's secret there
-```
+[zipstream-worker](https://github.com/stechstudio/zipstream-worker) speaks the same protocol as the service, so you can deploy it to Cloudflare instead of running a box. It reads files from S3, R2 or any URL, and writes caches and saves to S3 or R2.
 
-Everything in the section above applies. A Worker also has limits of its own:
+1. Deploy it with its [README](https://github.com/stechstudio/zipstream-worker#deploy).
+2. Add the app to the Worker. This prints the lines for the app's environment:
+
+    ```bash
+    npm run add-app myapp
+    ```
+
+3. Set those lines in the app's environment:
+
+    ```bash
+    ZIPSTREAM_HANDOFF_DRIVER=service
+    ZIPSTREAM_HANDOFF_URL=https://zipstream-worker.example.workers.dev
+    ZIPSTREAM_HANDOFF_KEY=myapp
+    ZIPSTREAM_HANDOFF_SECRET=...
+    ```
+
+4. Check the whole path with `php artisan zipstream:handoff-check`.
+
+Everything in [Set up Go as a service](#set-up-go-as-a-service) applies. A Worker also has limits of its own:
 
 - It uploads at most 100 MiB. A bigger cache is skipped and the download goes on. A bigger save comes back to the app, and PHP saves the zip.
 - It gives a cache at most 15 seconds to finish after the customer disconnects. A cache that takes longer fails, and `ZipHandoffComplete` reports it.
