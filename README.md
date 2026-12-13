@@ -488,7 +488,7 @@ If the service is down, or the nginx in front of it answers 502, 503 or 504, the
 
 Everything in [Set up Go as a service](#set-up-go-as-a-service) applies. A Worker also has limits of its own:
 
-- It builds zips up to about 100 GB. Cloudflare gives each download at most 5 minutes of CPU, and the Worker spends about 2.4 seconds per GiB, so a zip near 120 GiB is cut off partway. Use [Go as a service](#set-up-go-as-a-service) for bigger zips.
+- It builds zips up to about 100 GB, and less for many files: each 10,000 files use as much CPU as about 13 GB. Cloudflare stops a download after 5 minutes of CPU, so the Worker refuses a bigger zip. PHP streams it instead, and the refusal goes to your error tracker. Use [Go as a service](#set-up-go-as-a-service) for bigger zips.
 - It uploads at most 100 MiB. A bigger cache is skipped and the download goes on. A bigger save comes back to the app, and PHP saves the zip.
 - It gives a cache at most 15 seconds to finish after the customer disconnects. A cache that takes longer fails, and `ZipHandoffComplete` reports it.
 - It takes a list of at most 32 MiB, or about 20,000 to 50,000 files.
