@@ -308,7 +308,8 @@ class Builder implements Responsable
             outputStream: $this->getOutputStream(),
             httpHeaderCallback: $this->header(...),
             outputName: $this->getOutputName(),
-            flushOutput: true
+            // Flushing sends the web response's headers, so only when the zip is the response.
+            flushOutput: $this->sendHeaders
         );
 
         $this->queue->each->prepare($zip);

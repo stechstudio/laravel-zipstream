@@ -32,6 +32,7 @@ use STS\ZipStream\Contracts\HandoffDriver;
 use STS\ZipStream\Handoff\Handoff;
 use STS\ZipStream\Handoff\ListBuilder;
 use STS\ZipStream\Handoff\Signature;
+use STS\ZipStream\Models\LocalFile;
 use STS\ZipStream\ZipStreamServiceProvider;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Throwable;
@@ -598,6 +599,39 @@ class HandoffTest extends TestCase
         $this->zip()->saveTo($dir);
     }
 
+    public function test_save_too_large_for_the_server_but_not_the_target_falls_back_to_php()
+    {
+        $this->mock->append(new Response(422, [], json_encode(['error' => 'target_too_large', 'message' => 'zip is 6 bytes; a Cloudflare Worker can upload at most 5', 'size' => 6])));
+        $dir = $this->saveDir();
+
+        $this->zip()->saveTo($dir);
+
+        $this->assertSavedWithPhp($dir);
+        $this->assertCount(0, $this->handler->reported);
+        Log::shouldHaveReceived('warning')->once()->withArgs(fn ($message, $context) => str_contains($context['error'], 'at most 5'));
+    }
+
+    public function test_save_too_large_for_the_target_throws()
+    {
+        $this->mock->append(new Response(422, [], json_encode(['error' => 'target_too_large', 'message' => 'zip is 6 bytes; the target allows 5', 'size' => 6])));
+        $dir = $this->saveDir();
+        $target = new class($dir.'/photos.zip') extends LocalFile {
+            public function toHandoffTarget(): array
+            {
+                return parent::toHandoffTarget() + ['max_size' => 5];
+            }
+        };
+
+        try {
+            $this->zip()->saveTo($target);
+            $this->fail('no exception');
+        } catch (HandoffSaveFailedException $e) {
+            $this->assertStringContainsString('the target allows 5', $e->getMessage());
+        }
+        $this->assertFileDoesNotExist($dir.'/photos.zip');
+    }
+
+    /** zipstream-server gives no size, so PHP can't tell whose limit it is. */
     public function test_save_target_too_large_throws()
     {
         $this->mock->append(new Response(422, [], json_encode(['error' => 'target_too_large', 'message' => 'zip is 6 bytes; the target allows 5'])));
