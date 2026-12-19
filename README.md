@@ -365,7 +365,7 @@ return Zip::create('photos.zip', $files)
 
 The resulting zip has the same files, filenames, and comments as one built by PHP. If the external builder is down or unreachable, the package logs a warning and falls back to streaming with PHP automatically.
 
-Handoff is off until you turn it on with `ZIPSTREAM_HANDOFF_ENABLED=true` in `.env`. While it's off, `->handoff()` streams with PHP, and the package registers no routes. Once it's on, the package adds two routes: `POST /_zipstream-callback`, which accepts only requests signed with your handoff secret, and `GET /_zipstream-check`, which needs a Laravel signed URL.
+Handoff is off until you turn it on with `ZIPSTREAM_HANDOFF_ENABLED=true` in `.env`. If you cache config or routes, rebuild both caches afterward with `php artisan optimize`. While it's off, `->handoff()` streams with PHP, and the package registers no routes. Once it's on, the package adds two routes: `POST /_zipstream-callback`, which accepts only requests signed with your handoff secret, and `GET /_zipstream-check`, which needs a Laravel signed URL.
 
 > Upgrading from 5.15 or earlier? Handoff used to be on by default. If you use `->handoff()`, add `ZIPSTREAM_HANDOFF_ENABLED=true` to `.env`, or your zips quietly go back to streaming with PHP.
 

@@ -38,7 +38,7 @@ class InstallCommand extends Command
         }
 
         if (!config('zipstream.handoff.enabled')) {
-            $this->warn('Hand-off is off, so every zip still streams through PHP. Add ZIPSTREAM_HANDOFF_ENABLED=true to .env, then run php artisan config:cache.');
+            $this->warn('Hand-off is off, so every zip still streams through PHP. Add ZIPSTREAM_HANDOFF_ENABLED=true to .env, then run php artisan optimize to rebuild the config and route caches.');
 
             if ($firstInstall) {
                 $this->setupSteps($server);

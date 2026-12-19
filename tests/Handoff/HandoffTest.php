@@ -280,6 +280,17 @@ class HandoffTest extends TestCase
         $this->zip()->response();
     }
 
+    public function test_missing_callback_route_throws()
+    {
+        // Handoff turned on after boot, as with cached routes built while it was off.
+        config(['zipstream.handoff.callback_url' => null]);
+
+        $this->expectException(HandoffNotConfiguredException::class);
+        $this->expectExceptionMessage('php artisan optimize');
+
+        $this->zip()->response();
+    }
+
     protected function useService(): void
     {
         config(['zipstream.handoff.driver' => 'service', 'zipstream.handoff.service.url' => 'https://zips.test']);
