@@ -55,6 +55,7 @@ class HandoffTest extends TestCase
         parent::setUp();
 
         config([
+            'zipstream.handoff.enabled' => true,
             'zipstream.handoff.key' => 'app1',
             'zipstream.handoff.secret' => 'test-secret',
             'zipstream.handoff.callback_url' => 'https://app.test/_zipstream-callback',

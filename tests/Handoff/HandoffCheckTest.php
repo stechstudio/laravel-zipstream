@@ -28,6 +28,7 @@ class HandoffCheckTest extends TestCase
     {
         $app['config']->set('app.key', 'base64:'.base64_encode(str_repeat('k', 32)));
         $app['config']->set('app.url', 'https://app.test');
+        $app['config']->set('zipstream.handoff.enabled', true);
         $app['config']->set('zipstream.handoff.secret', 'test-secret');
     }
 

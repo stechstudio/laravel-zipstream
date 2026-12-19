@@ -365,6 +365,10 @@ return Zip::create('photos.zip', $files)
 
 The resulting zip has the same files, filenames, and comments as one built by PHP. If the external builder is down or unreachable, the package logs a warning and falls back to streaming with PHP automatically.
 
+Handoff is off until you turn it on with `ZIPSTREAM_HANDOFF_ENABLED=true` in `.env`. While it's off, `->handoff()` streams with PHP, and the package registers no routes. Once it's on, the package adds two routes: `POST /_zipstream-callback`, which accepts only requests signed with your handoff secret, and `GET /_zipstream-check`, which needs a Laravel signed URL.
+
+> Upgrading from 5.15 or earlier? Handoff used to be on by default. If you use `->handoff()`, add `ZIPSTREAM_HANDOFF_ENABLED=true` to `.env`, or your zips quietly go back to streaming with PHP.
+
 ### Four ways to build the zip
 
 | Option | How it works | Best for | Trade-offs |
@@ -388,13 +392,19 @@ Handed-off zips are always stored without compression. That's usually what you w
 
 This mode runs [zipstream-server](https://github.com/stechstudio/zipstream-server) next to your Laravel app and streams through nginx. It can read S3, HTTP URLs, and local files directly.
 
-1. Install the server binary. This downloads the right build for your machine, verifies its checksum against the release, and prints the next two steps:
+1. Turn on handoff in `.env`:
+
+    ```env
+    ZIPSTREAM_HANDOFF_ENABLED=true
+    ```
+
+2. Install the server binary. This downloads the right build for your machine, verifies its checksum against the release, and prints the next two steps:
 
     ```bash
     php artisan zipstream:install
     ```
 
-2. Run the server as a daemon under your site user from the site directory. In Ploi or Forge, add a daemon with:
+3. Run the server as a daemon under your site user from the site directory. In Ploi or Forge, add a daemon with:
 
     ```bash
     php artisan zipstream:serve
@@ -402,7 +412,7 @@ This mode runs [zipstream-server](https://github.com/stechstudio/zipstream-serve
 
     If you're using systemd directly, you can use [`deploy/zipstream.service`](https://github.com/stechstudio/zipstream-server/blob/main/deploy/zipstream.service) from the `zipstream-server` repo.
 
-3. Add the nginx block printed by `zipstream:install` inside your site's `server { }` block, then reload nginx. It will look like this (using your socket path):
+4. Add the nginx block printed by `zipstream:install` inside your site's `server { }` block, then reload nginx. It will look like this (using your socket path):
 
     ```nginx
     location /_zipstream/ {
@@ -413,7 +423,7 @@ This mode runs [zipstream-server](https://github.com/stechstudio/zipstream-serve
     }
     ```
 
-4. Test the full path from PHP to the Go server through nginx:
+5. Test the full path from PHP to the Go server through nginx:
 
     ```bash
     php artisan zipstream:handoff-check
@@ -430,7 +440,7 @@ Additional settings live under the `handoff` key in `config/zipstream.php` (incl
 Useful `.env` overrides:
 
 - `ZIPSTREAM_HANDOFF_SECRET`: Set a custom shared secret instead of deriving one from `APP_KEY`.
-- `ZIPSTREAM_HANDOFF_ENABLED=false`: Disable handoff completely and stream every zip through PHP.
+- `ZIPSTREAM_HANDOFF_ENABLED=false`: Turn handoff off and stream every zip through PHP. This is the default.
 - `ZIPSTREAM_HANDOFF_CALLBACK_URL`: Set this if the Go server can't reach your app at its public URL (for example, behind a load balancer).
 - `ZIPSTREAM_HANDOFF_SOCKET` / `ZIPSTREAM_HANDOFF_SOCKET_MODE`: Customize the unix socket path or permissions.
 - `ZIPSTREAM_SERVER_VERSION`: Pin a different `zipstream-server` version than the package default.
@@ -466,6 +476,7 @@ If you can't edit nginx (such as on Laravel Cloud), or you want several apps to 
 2. Add these variables to your app's `.env`:
 
     ```env
+    ZIPSTREAM_HANDOFF_ENABLED=true
     ZIPSTREAM_HANDOFF_DRIVER=service
     ZIPSTREAM_HANDOFF_URL=https://zips.example.com   # https in production; http is for local tests
     ZIPSTREAM_HANDOFF_KEY=myapp                      # this app's key in the service's config.json
@@ -503,9 +514,10 @@ A few things to keep in mind with the service driver:
     npm run add-app myapp
     ```
 
-3. Add those lines to your app's `.env`:
+3. Add those lines to your app's `.env`, plus `ZIPSTREAM_HANDOFF_ENABLED=true`:
 
     ```env
+    ZIPSTREAM_HANDOFF_ENABLED=true
     ZIPSTREAM_HANDOFF_DRIVER=service
     ZIPSTREAM_HANDOFF_URL=https://zipstream-worker.example.workers.dev
     ZIPSTREAM_HANDOFF_KEY=myapp
