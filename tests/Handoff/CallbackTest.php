@@ -22,6 +22,7 @@ class CallbackTest extends TestCase
 
     protected function defineEnvironment($app)
     {
+        $app['config']->set('zipstream.handoff.enabled', true);
         $app['config']->set('zipstream.handoff.secret', 'test-secret');
         $app['config']->set('app.key', 'base64:'.base64_encode(str_repeat('k', 32)));
     }

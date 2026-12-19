@@ -5,6 +5,7 @@ namespace STS\ZipStream\Handoff;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Exception\GuzzleException;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Route;
 use Psr\Http\Message\StreamInterface;
 use STS\ZipStream\Builder;
 use STS\ZipStream\Contracts\FileContract;
@@ -324,6 +325,15 @@ class Handoff
 
     protected static function callbackUrl(): string
     {
-        return config('zipstream.handoff.callback_url') ?? route('zipstream.handoff.callback');
+        if ($url = config('zipstream.handoff.callback_url')) {
+            return $url;
+        }
+
+        // Cached routes built while handoff was off don't have it.
+        if (!Route::has('zipstream.handoff.callback')) {
+            throw new HandoffNotConfiguredException('Handoff is on, but its callback route is missing. Rebuild the config and route caches with php artisan optimize.');
+        }
+
+        return route('zipstream.handoff.callback');
     }
 }

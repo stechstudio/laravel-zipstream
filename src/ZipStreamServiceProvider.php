@@ -20,7 +20,7 @@ class ZipStreamServiceProvider extends PackageServiceProvider
 {
     public function configurePackage(Package $package): void
     {
-        $package->name('zipstream')->hasConfigFile()->hasRoute('handoff')->hasCommands([
+        $package->name('zipstream')->hasConfigFile()->hasCommands([
             HandoffCheckCommand::class,
             InstallCommand::class,
             ReloadCommand::class,
@@ -56,6 +56,14 @@ class ZipStreamServiceProvider extends PackageServiceProvider
                 "Unknown zipstream hand-off driver [{$app['config']->get('zipstream.handoff.driver')}]. Use 'local' or 'service'."
             ),
         });
+    }
+
+    public function packageBooted(): void
+    {
+        // Apps that don't use handoff() get no public callback or check routes.
+        if ($this->app['config']->get('zipstream.handoff.enabled')) {
+            $this->loadRoutesFrom(__DIR__.'/../routes/handoff.php');
+        }
     }
 
     public function provides(): array

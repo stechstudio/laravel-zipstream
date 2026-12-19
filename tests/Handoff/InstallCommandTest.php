@@ -38,6 +38,7 @@ class InstallCommandTest extends TestCase
         $this->tmp = realpath(sys_get_temp_dir()).'/zs-install-'.bin2hex(random_bytes(4));
         mkdir($this->tmp);
         config([
+            'zipstream.handoff.enabled' => true,
             'zipstream.handoff.local.path' => $this->tmp.'/zipstream',
             'zipstream.handoff.key' => 'app1',
             'zipstream.handoff.secret' => 'secret1',
@@ -361,6 +362,33 @@ class InstallCommandTest extends TestCase
             ->expectsOutputToContain("proxy_pass http://unix:{$socket}:/zips/;")
             ->expectsOutputToContain('php artisan zipstream:handoff-check')
             ->assertExitCode(0);
+    }
+
+    public function test_first_install_with_handoff_off_says_to_turn_it_on()
+    {
+        config(['zipstream.handoff.enabled' => false]);
+        $this->release('the binary');
+
+        $this->artisan('zipstream:install')
+            ->expectsOutputToContain('Add ZIPSTREAM_HANDOFF_ENABLED=true to .env')
+            ->expectsOutputToContain('php artisan zipstream:serve')
+            ->assertExitCode(0);
+
+        $this->assertSame('zipstream-local-1.2.1', readlink($this->bin('current')));
+    }
+
+    public function test_later_install_with_handoff_off_skips_the_health_check()
+    {
+        config(['zipstream.handoff.enabled' => false]);
+        $this->install('1.0.0');
+        $this->server->healthReplies = [$this->running('v0.9.0')];
+
+        $this->artisan('zipstream:install')
+            ->expectsOutputToContain('Add ZIPSTREAM_HANDOFF_ENABLED=true to .env')
+            ->doesntExpectOutputToContain('location /_zipstream/')
+            ->assertExitCode(0);
+
+        $this->assertSame(0, $this->server->reloads);
     }
 
     public function test_later_installs_skip_setup_steps()

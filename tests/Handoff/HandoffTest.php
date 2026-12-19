@@ -55,6 +55,7 @@ class HandoffTest extends TestCase
         parent::setUp();
 
         config([
+            'zipstream.handoff.enabled' => true,
             'zipstream.handoff.key' => 'app1',
             'zipstream.handoff.secret' => 'test-secret',
             'zipstream.handoff.callback_url' => 'https://app.test/_zipstream-callback',
@@ -275,6 +276,17 @@ class HandoffTest extends TestCase
 
         $this->expectException(HandoffNotConfiguredException::class);
         $this->expectExceptionMessage('APP_KEY');
+
+        $this->zip()->response();
+    }
+
+    public function test_missing_callback_route_throws()
+    {
+        // Handoff turned on after boot, as with cached routes built while it was off.
+        config(['zipstream.handoff.callback_url' => null]);
+
+        $this->expectException(HandoffNotConfiguredException::class);
+        $this->expectExceptionMessage('php artisan optimize');
 
         $this->zip()->response();
     }
