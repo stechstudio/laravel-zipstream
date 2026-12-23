@@ -4,6 +4,7 @@ use GuzzleHttp\Psr7\BufferStream;
 use Illuminate\Support\Str;
 use STS\ZipStream\Builder;
 use STS\ZipStream\Models\File;
+use STS\ZipStream\Models\LocalFile;
 use Orchestra\Testbench\TestCase;
 use STS\ZipStream\Facades\Zip;
 use STS\ZipStream\ZipStreamServiceProvider;
@@ -198,5 +199,36 @@ class ZipTest extends TestCase
         $this->assertSame('hello', $archive->getFromName('a.txt'));
         $archive->close();
         unlink($path);
+    }
+
+    public function testAddWithSize()
+    {
+        $zip = Zip::create('my.zip')
+            ->add('https://example.com/a.jpg', 'a.jpg', size: 123)
+            ->add(new LocalFile('/tmp/b.jpg'), size: 0)
+            ->add('/tmp/c.jpg');
+
+        [$a, $b, $c] = $zip->getFiles()->all();
+
+        $this->assertSame(123, $a->getFilesize());
+        $this->assertTrue($b->hasKnownFilesize());
+        $this->assertSame(0, $b->getFilesize());
+        $this->assertFalse($c->hasKnownFilesize());
+    }
+
+    public function testAddFromDiskWithSizeAndDefaultName()
+    {
+        config(['filesystems.disks.tmp' => ['driver' => 'local', 'root' => '/tmp']]);
+
+        $zip = Zip::create('my.zip')
+            ->addFromDisk('tmp', 'folder/a.jpg')
+            ->addFromDisk('tmp', 'b.jpg', 'Photo.jpg', size: 456);
+
+        [$a, $b] = $zip->getFiles()->all();
+
+        $this->assertSame('a.jpg', $a->getZipPath());
+        $this->assertFalse($a->hasKnownFilesize());
+        $this->assertSame('Photo.jpg', $b->getZipPath());
+        $this->assertSame(456, $b->getFilesize());
     }
 }

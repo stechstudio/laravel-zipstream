@@ -2,6 +2,7 @@
 
 namespace STS\ZipStream;
 
+use Aws\CloudFront\UrlSigner;
 use GuzzleHttp\Client;
 use Spatie\LaravelPackageTools\Package;
 use Spatie\LaravelPackageTools\PackageServiceProvider;
@@ -46,6 +47,22 @@ class ZipStreamServiceProvider extends PackageServiceProvider
             return new \Aws\S3\S3Client($config);
         });
 
+        $this->app->singleton('zipstream.cloudfront', function ($app) {
+            $keyPairId = (string) $app['config']->get('zipstream.cloudfront.key_pair_id');
+            $privateKey = (string) $app['config']->get('zipstream.cloudfront.private_key');
+
+            if ($keyPairId === '' || $privateKey === '') {
+                throw new HandoffNotConfiguredException('Signing CloudFront URLs needs CLOUDFRONT_KEY_PAIR_ID and CLOUDFRONT_PRIVATE_KEY.');
+            }
+
+            // Checked here because UrlSigner puts a key it can't read in its exception message.
+            if (!openssl_pkey_get_private(is_file($privateKey) ? "file://{$privateKey}" : $privateKey)) {
+                throw new HandoffNotConfiguredException('CLOUDFRONT_PRIVATE_KEY must be a PEM private key, or the full path to one this app can read.');
+            }
+
+            return new UrlSigner($keyPairId, $privateKey);
+        });
+
         $this->app->singleton('zipstream.handoff.http', fn () => new Client());
         $this->app->singleton(Server::class);
 
@@ -68,6 +85,6 @@ class ZipStreamServiceProvider extends PackageServiceProvider
 
     public function provides(): array
     {
-        return [Factory::class, 'zipstream.builder', 'zipstream.s3client'];
+        return [Factory::class, 'zipstream.builder', 'zipstream.s3client', 'zipstream.cloudfront'];
     }
 }

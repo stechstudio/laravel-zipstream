@@ -156,32 +156,28 @@ In this case, the S3 client from the storage disk will be used automatically.
 
 ## Specify your own filesizes
 
-Looking up filesizes from remote sources like S3 or HTTP requires a separate request per file, which can add up quickly when you're zipping lots of files. If you already store filesizes in your database, you can speed things up significantly by passing them in yourself using `File` models.
+Looking up filesizes from remote sources like S3 or HTTP requires a separate request per file, which can add up quickly when you're zipping lots of files. If you already store filesizes in your database, you can speed things up significantly by passing them in yourself as `size`, in bytes.
 
 Say you have a collection of Eloquent `$files` with a `size` attribute:
 
 ```php
-use STS\ZipStream\Models\File;
-
 // Retrieve file records from the database
 $files = ...;
 
 $zip = Zip::create("package.zip");
 
 foreach ($files as $file) {
-    $zip->add(
-        File::make($file->path, $file->name)->setFilesize($file->size)
-    );
+    $zip->add($file->path, $file->name, size: $file->size);
 }
 ```
 
 Or if you are adding from an S3 disk:
 
 ```php
-$zip->add(
-    File::makeFromDisk('s3', $file->key, $file->name)->setFilesize($file->size)
-);
+$zip->addFromDisk('s3', $file->key, $file->name, size: $file->size);
 ```
+
+If you build `File` models yourself, call `setFilesize()` on them instead.
 
 ## Configuration options
 
@@ -551,6 +547,39 @@ Give the Go service the same app key and secret as the Worker. Every zip goes to
 - Caches over 100 MiB (supported from `zipstream-worker` 1.3.0, where the Worker reports up front that it would skip the cache; if the Go service can't take the zip either, the Worker still streams it without caching)
 
 Any other refusal (such as a bad signature), or a zip the Go service also can't accept, falls back to PHP. Running `php artisan zipstream:handoff-check` tests both services and confirms the Go service is reachable and accepts a list signed with your key and secret.
+
+### Read S3 files through CloudFront
+
+AWS charges for S3 traffic that leaves its network, and that includes every file a Cloudflare Worker reads from S3. Traffic from S3 to CloudFront is free, and CloudFront's own rates and plans can cost far less. You can have the builder read your files through CloudFront instead, without changing any of your zip code.
+
+1. Create a CloudFront distribution with your bucket as the origin:
+    - Keep the bucket private, and give CloudFront access with origin access control.
+    - Use the `CachingDisabled` cache policy, so a file you replace in S3 is never served from an old copy.
+    - Create a key pair, add the public key to a CloudFront key group, and restrict viewer access to that key group.
+2. Add the key pair to `.env`. The private key can be the PEM text itself, in double quotes, or the full path to a file:
+
+    ```env
+    CLOUDFRONT_KEY_PAIR_ID=K2JCJMDEHXQW5F
+    CLOUDFRONT_PRIVATE_KEY=/home/forge/cloudfront.pem
+    ```
+
+3. List the bucket in `config/zipstream.php`. If you published this file from an earlier version, add the whole `cloudfront` section:
+
+    ```php
+    'cloudfront' => [
+        'key_pair_id' => env('CLOUDFRONT_KEY_PAIR_ID'),
+        'private_key' => env('CLOUDFRONT_PRIVATE_KEY'),
+        'buckets' => [
+            'my-bucket' => 'https://d1234.cloudfront.net',
+        ],
+    ],
+    ```
+
+`handoff()` then signs a CloudFront URL for every file in that bucket, whether you add it with `addFromDisk()` or an `s3://` path. Other buckets still use presigned S3 URLs. PHP reads from S3 as before, and so do caches and saves when they write to S3.
+
+Leave this off if your builder is a Go server in the same AWS region as the bucket. S3 traffic within a region is already free.
+
+If you keep the private key somewhere else, such as a secrets manager, bind your own `Aws\CloudFront\UrlSigner` to the `zipstream.cloudfront` container key.
 
 ### Build the zip near your files
 

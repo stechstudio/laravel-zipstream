@@ -32,6 +32,16 @@ return [
     // https://docs.aws.amazon.com/sdk-for-php/v3/developer-guide/guide_credentials_anonymous.html
     'aws_anonymous_client' => env('AWS_ANONYMOUS', false),
 
+    // Buckets the hand-off server reads through CloudFront instead of S3, to avoid S3's charge for
+    // traffic that leaves AWS. PHP still reads them from S3.
+    'cloudfront' => [
+        'key_pair_id' => env('CLOUDFRONT_KEY_PAIR_ID'),
+        'private_key' => env('CLOUDFRONT_PRIVATE_KEY'), // the PEM key itself, or the full path to it
+        'buckets'     => [
+            // 'my-bucket' => 'https://d1234.cloudfront.net',
+        ],
+    ],
+
     // Hand a download off to a zipstream server, freeing the PHP worker. See ->handoff().
     'handoff' => [
         // Off by default: ->handoff() streams through PHP and the package registers no routes.
