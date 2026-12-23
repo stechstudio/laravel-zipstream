@@ -563,6 +563,8 @@ AWS charges for S3 traffic that leaves its network, and that includes every file
     CLOUDFRONT_PRIVATE_KEY=/home/forge/cloudfront.pem
     ```
 
+    `CLOUDFRONT_KEY_PAIR_ID` is the ID CloudFront gives your **public key**, not the ID of the key group.
+
 3. List the bucket in `config/zipstream.php`. If you published this file from an earlier version, add the whole `cloudfront` section:
 
     ```php

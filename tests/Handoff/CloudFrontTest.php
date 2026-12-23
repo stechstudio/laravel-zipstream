@@ -5,6 +5,7 @@ namespace STS\ZipStream\Tests\Handoff;
 use Aws\CloudFront\UrlSigner;
 use Aws\S3\S3Client;
 use Orchestra\Testbench\TestCase;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use STS\ZipStream\Builder;
 use STS\ZipStream\Exceptions\HandoffNotConfiguredException;
 use STS\ZipStream\Handoff\ListBuilder;
@@ -164,6 +165,40 @@ class CloudFrontTest extends TestCase
             $this->assertStringContainsString('CLOUDFRONT_PRIVATE_KEY', $e->getMessage());
             $this->assertStringNotContainsString('sensitive', (string) $e);
         }
+    }
+
+    /**
+     * Under open_basedir, PHP warns about a path it can't open and quotes it in full,
+     * and Laravel throws warnings as exceptions. The key must never be treated as a path.
+     */
+    #[RunInSeparateProcess]
+    public function test_the_private_key_stays_out_of_open_basedir_warnings()
+    {
+        ini_set('open_basedir', implode(PATH_SEPARATOR, [dirname(__DIR__, 2), sys_get_temp_dir(), realpath(sys_get_temp_dir())]));
+
+        $this->verifiedUrl($this->file('my-bucket/a.jpg')->toHandoffSource()['url']);
+
+        // A key that lost its BEGIN line looks like a path.
+        $this->app->forgetInstance('zipstream.cloudfront');
+        config(['zipstream.cloudfront.private_key' => 'sensitive']);
+
+        try {
+            $this->file('my-bucket/a.jpg')->toHandoffSource();
+            $this->fail('Expected an exception');
+        } catch (HandoffNotConfiguredException $e) {
+            $this->assertStringNotContainsString('sensitive', (string) $e);
+        }
+    }
+
+    public function test_the_next_queued_job_signs_with_its_own_key()
+    {
+        $this->file('my-bucket/a.jpg')->toHandoffSource();
+
+        // As a queue worker does between jobs, and Octane between requests.
+        $this->app->forgetScopedInstances();
+        config(['zipstream.cloudfront.key_pair_id' => 'KOTHER']);
+
+        $this->assertStringContainsString('Key-Pair-Id=KOTHER', $this->file('my-bucket/a.jpg')->toHandoffSource()['url']);
     }
 
     public function test_no_buckets_by_default()
