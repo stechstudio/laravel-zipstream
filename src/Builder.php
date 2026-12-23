@@ -75,10 +75,17 @@ class Builder implements Responsable
         return $this->queue->has(trim($zipPath, '/'));
     }
 
-    public function add($source, ?string $zipPath = null): self
+    /**
+     * @param  int|null  $size  the file's size in bytes, if you know it, to save looking it up
+     */
+    public function add($source, ?string $zipPath = null, ?int $size = null): self
     {
         if (!$source instanceof FileContract) {
             $source = File::make($source, $zipPath);
+        }
+
+        if ($size !== null) {
+            $source->setFilesize($size);
         }
 
         $this->queue->addItem($source);
@@ -86,9 +93,12 @@ class Builder implements Responsable
         return $this;
     }
 
-    public function addFromDisk($disk, $source, ?string $zipPath): self
+    /**
+     * @param  int|null  $size  the file's size in bytes, if you know it, to save looking it up
+     */
+    public function addFromDisk($disk, $source, ?string $zipPath = null, ?int $size = null): self
     {
-        return $this->add(File::makeFromDisk($disk, $source, $zipPath));
+        return $this->add(File::makeFromDisk($disk, $source, $zipPath), size: $size);
     }
 
     public function addRaw($content, string $zipPath): self

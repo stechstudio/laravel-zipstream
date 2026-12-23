@@ -2,6 +2,7 @@
 
 namespace STS\ZipStream;
 
+use Aws\CloudFront\UrlSigner;
 use GuzzleHttp\Client;
 use Spatie\LaravelPackageTools\Package;
 use Spatie\LaravelPackageTools\PackageServiceProvider;
@@ -46,6 +47,28 @@ class ZipStreamServiceProvider extends PackageServiceProvider
             return new \Aws\S3\S3Client($config);
         });
 
+        // Scoped, so a queue worker or Octane picks up another tenant's key for its next job or request.
+        $this->app->scoped('zipstream.cloudfront', function ($app) {
+            $keyPairId = (string) $app['config']->get('zipstream.cloudfront.key_pair_id');
+            $privateKey = (string) $app['config']->get('zipstream.cloudfront.private_key');
+
+            if ($keyPairId === '' || $privateKey === '') {
+                throw new HandoffNotConfiguredException('Signing CloudFront URLs needs CLOUDFRONT_KEY_PAIR_ID and CLOUDFRONT_PRIVATE_KEY.');
+            }
+
+            // Keep the key out of error messages. UrlSigner quotes a key it can't read, so check it first.
+            // PHP's own warnings quote a path, so never open a PEM as one, and silence a value that isn't either.
+            $readable = str_contains($privateKey, '-----BEGIN')
+                ? openssl_pkey_get_private($privateKey)
+                : @openssl_pkey_get_private("file://{$privateKey}");
+
+            if (!$readable) {
+                throw new HandoffNotConfiguredException('CLOUDFRONT_PRIVATE_KEY must be a PEM private key, or the full path to one this app can read.');
+            }
+
+            return new UrlSigner($keyPairId, $privateKey);
+        });
+
         $this->app->singleton('zipstream.handoff.http', fn () => new Client());
         $this->app->singleton(Server::class);
 
@@ -68,6 +91,6 @@ class ZipStreamServiceProvider extends PackageServiceProvider
 
     public function provides(): array
     {
-        return [Factory::class, 'zipstream.builder', 'zipstream.s3client'];
+        return [Factory::class, 'zipstream.builder', 'zipstream.s3client', 'zipstream.cloudfront'];
     }
 }

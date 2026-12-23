@@ -102,6 +102,11 @@ class S3File extends File implements HandoffSource, HandoffTarget
     {
         [$bucket, $key] = $this->bucketAndKey();
 
+        // Not config()'s dot syntax: a bucket name can have dots.
+        if ($cloudFront = config('zipstream.cloudfront.buckets')[$bucket] ?? null) {
+            return ['url' => $this->signForCloudFront($cloudFront, $key)];
+        }
+
         if ($this->isAnonymous()) {
             return ['url' => $this->getS3Client()->getObjectUrl($bucket, $key)];
         }
@@ -132,6 +137,16 @@ class S3File extends File implements HandoffSource, HandoffTarget
     protected function bucketAndKey(): array
     {
         return explode('/', Str::after($this->getSource(), 's3://'), 2);
+    }
+
+    protected function signForCloudFront(string $baseUrl, string $key): string
+    {
+        $path = implode('/', array_map(rawurlencode(...), explode('/', $key)));
+
+        return app('zipstream.cloudfront')->getSignedUrl(
+            rtrim($baseUrl, '/').'/'.$path,
+            time() + (int) config('zipstream.handoff.url_lifetime')
+        );
     }
 
     protected function presign(string $operation, array $args): RequestInterface
