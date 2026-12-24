@@ -246,7 +246,7 @@ class HandoffCheckTest extends TestCase
         $this->mock->append(
             $this->serviceHealthy(),
             new Response(302, ['Location' => 'https://zips.test/zips/abc']),
-            new Response(200, ['X-Zipstream-Server' => '1.2.1'], 'PK'),
+            new Response(200, ['X-Zipstream-Server' => '1.3.0'], 'PK'),
         );
 
         $this->artisan('zipstream:handoff-check')
@@ -265,7 +265,7 @@ class HandoffCheckTest extends TestCase
         $this->mock->append(
             $this->serviceHealthy(),
             new Response(302, ['Location' => 'https://zips.test/zips/abc']),
-            new Response(200, ['X-Zipstream-Server' => '1.2.1'], 'PK'),
+            new Response(200, ['X-Zipstream-Server' => '1.3.0'], 'PK'),
         );
     }
 

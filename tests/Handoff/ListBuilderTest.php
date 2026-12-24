@@ -146,17 +146,6 @@ class ListBuilderTest extends TestCase
         $this->assertStringContainsString('HandoffSource', $problems[0]);
     }
 
-    public function test_problem_data_over_limit()
-    {
-        $zip = $this->zip()->addRaw(str_repeat('a', 1048576), 'big.txt');
-
-        $problems = ListBuilder::problems($zip);
-        $this->assertCount(1, $problems);
-        $this->assertStringContainsString('1048577', $problems[0]);
-
-        $this->assertSame([], ListBuilder::problems((new Builder())->addRaw(str_repeat('a', 1048576), 'ok.txt')));
-    }
-
     public function test_all_problems_reported_together()
     {
         config(['zipstream.compression_method' => 'deflate']);

@@ -200,6 +200,20 @@ class ServiceDriverTest extends TestCase
         }
     }
 
+    public function test_an_error_in_another_format_is_a_refusal()
+    {
+        $body = json_encode(['error' => ['code' => 503], 'message' => ['busy']]);
+        $this->mock->append(new Response(503, [], $body));
+
+        try {
+            $this->driver()->create('{}', []);
+            $this->fail('no exception');
+        } catch (HandoffRefusedException $e) {
+            $this->assertNull($e->errorCode);
+            $this->assertStringContainsString($body, $e->getMessage());
+        }
+    }
+
     public function test_other_statuses_are_refusals()
     {
         $this->mock->append(new Response(401, [], json_encode(['error' => 'bad_signature', 'message' => 'nope'])), new Response(500, [], 'boom'));

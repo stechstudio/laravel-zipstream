@@ -19,12 +19,12 @@ class RoutesTest extends TestCase
         $this->assertFalse(config('zipstream.handoff.enabled'));
     }
 
-    public function test_no_routes_when_handoff_is_off()
+    public function test_routes_refuse_unsigned_requests_when_handoff_is_off()
     {
-        $this->assertFalse(Route::has('zipstream.handoff.callback'));
-        $this->assertFalse(Route::has('zipstream.handoff.check'));
+        $this->assertTrue(Route::has('zipstream.handoff.callback'));
+        $this->assertTrue(Route::has('zipstream.handoff.check'));
 
-        $this->post('/_zipstream-callback')->assertNotFound();
-        $this->get('/_zipstream-check')->assertNotFound();
+        $this->post('/_zipstream-callback')->assertUnauthorized();
+        $this->get('/_zipstream-check')->assertForbidden();
     }
 }

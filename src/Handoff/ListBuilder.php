@@ -8,13 +8,15 @@ use STS\ZipStream\Contracts\HandoffSource;
 use STS\ZipStream\Contracts\HandoffTarget;
 use STS\ZipStream\Models\File;
 use STS\ZipStream\Models\S3File;
+use STS\ZipStream\Models\TempFile;
 use ZipStream\CompressionMethod;
 
 class ListBuilder
 {
     public const VERSION = 1;
 
-    public const MAX_DATA = 1048576;
+    /** The most raw data the server takes in one list. Sending it needs about 4 times as much PHP memory. */
+    public const MAX_DATA = 8 * 1024 * 1024;
 
     /**
      * Methods that change how a file's bytes are read. The server reads the raw source,
@@ -69,13 +71,20 @@ class ListBuilder
             }
         }
 
-        $data = array_sum(array_map(fn (array $entry) => strlen(base64_decode($entry['data'] ?? '')), $files));
-
-        if ($data > self::MAX_DATA) {
-            $problems[] = "inline data totals {$data} bytes, over the ".self::MAX_DATA.'-byte limit';
-        }
-
         return $problems;
+    }
+
+    /**
+     * Why this zip has too much addRaw() data to send, or null. PHP streams these. Call this
+     * before files(), which copies the data.
+     */
+    public static function oversized(Builder $zip): ?string
+    {
+        $data = $zip->getFiles()->whereInstanceOf(TempFile::class)->sum(fn (TempFile $file) => strlen($file->getSource()));
+
+        return $data > self::MAX_DATA
+            ? "its raw data totals {$data} bytes, over the ".self::MAX_DATA.'-byte limit'
+            : null;
     }
 
     /**

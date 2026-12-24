@@ -271,6 +271,10 @@ class Handoff
             throw new HandoffNotConfiguredException('Set APP_KEY or ZIPSTREAM_HANDOFF_SECRET to use handoff(), or set ZIPSTREAM_HANDOFF_ENABLED=false.');
         }
 
+        if ($reason = ListBuilder::oversized($zip)) {
+            return self::unsendable($reason, $doing);
+        }
+
         $files = ListBuilder::files($zip);
 
         if ($problems = ListBuilder::problems($zip, $files, $save)) {
@@ -281,14 +285,19 @@ class Handoff
         $list = ListBuilder::build($zip, (string) config('zipstream.handoff.key'), self::callbackUrl(), $files, $save);
 
         if ($reason = ListBuilder::unsendable($list)) {
-            Log::warning("zipstream: zip cannot be handed off, {$doing} with PHP", ['reason' => $reason]);
-
-            return null;
+            return self::unsendable($reason, $doing);
         }
 
         $body = json_encode($list, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
 
         return [$body, Signature::headers($secret, $body)];
+    }
+
+    protected static function unsendable(string $reason, string $doing): ?array
+    {
+        Log::warning("zipstream: zip cannot be handed off, {$doing} with PHP", ['reason' => $reason]);
+
+        return null;
     }
 
     protected static function unavailable(HandoffUnavailableException $e, string $doing): void
@@ -329,9 +338,9 @@ class Handoff
             return $url;
         }
 
-        // Cached routes built while handoff was off don't have it.
+        // Routes cached by a release that only added it while handoff was on don't have it.
         if (!Route::has('zipstream.handoff.callback')) {
-            throw new HandoffNotConfiguredException('Handoff is on, but its callback route is missing. Rebuild the config and route caches with php artisan optimize.');
+            throw new HandoffNotConfiguredException('Handoff is on, but its callback route is missing. Rebuild the route cache with php artisan optimize.');
         }
 
         return route('zipstream.handoff.callback');

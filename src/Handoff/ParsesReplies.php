@@ -16,10 +16,14 @@ trait ParsesReplies
         $reply = json_decode((string) $response->getBody(), true);
 
         if ($status !== 201 || !is_array($reply) || !isset($reply['id'], $reply['size'], $reply['sizes'])) {
+            // Something in front of the server, such as nginx, can answer in its own format.
+            $error = is_string($reply['error'] ?? null) ? $reply['error'] : null;
+            $message = is_string($reply['message'] ?? null) ? $reply['message'] : null;
+
             throw new HandoffRefusedException(
                 $status,
-                is_array($reply) ? ($reply['error'] ?? null) : null,
-                is_array($reply) ? ($reply['message'] ?? '') : substr((string) $response->getBody(), 0, 200),
+                $error ?? ($status === 413 ? 'too_large' : null),
+                $message ?? substr((string) $response->getBody(), 0, 200),
                 is_array($reply) && is_int($reply['size'] ?? null) ? $reply['size'] : null
             );
         }

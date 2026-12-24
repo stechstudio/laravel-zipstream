@@ -83,10 +83,9 @@ class ZipStreamServiceProvider extends PackageServiceProvider
 
     public function packageBooted(): void
     {
-        // Apps that don't use handoff() get no public callback or check routes.
-        if ($this->app['config']->get('zipstream.handoff.enabled')) {
-            $this->loadRoutesFrom(__DIR__.'/../routes/handoff.php');
-        }
+        // Always added, so an app can turn handoff on after this runs, such as for one tenant.
+        // Both routes refuse unsigned requests.
+        $this->loadRoutesFrom(__DIR__.'/../routes/handoff.php');
     }
 
     public function provides(): array
