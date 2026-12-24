@@ -197,6 +197,43 @@ class ServicePauseTest extends TestCase
         Event::assertNotDispatched(HandoffPaused::class);
     }
 
+    public function test_setting_zero_during_a_pause_ends_it()
+    {
+        $this->mock->append($this->badGateway(), $this->created());
+        $this->attempt();
+
+        config(['zipstream.handoff.retry_after' => 0]);
+
+        $this->assertNull($this->attempt());
+    }
+
+    public function test_a_failing_listener_does_not_break_the_download()
+    {
+        // Undo the fake, so the listener runs.
+        Event::swap(Event::getFacadeRoot()->dispatcher);
+        Event::listen(HandoffPaused::class, fn () => throw new \RuntimeException('Slack is down'));
+        $this->mock->append($this->badGateway());
+
+        $this->assertFalse($this->handedOff());
+        $this->assertFalse($this->handedOff());
+        $this->assertCount(1, $this->history);
+    }
+
+    public function test_a_malformed_health_reply_leaves_the_pause_alone()
+    {
+        $this->mock->append($this->badGateway(), new Response(200, [], json_encode(['versions' => false])));
+        $this->attempt();
+
+        try {
+            $this->driver()->health();
+            $this->fail('no exception');
+        } catch (HandoffUnavailableException) {
+        }
+
+        $this->assertInstanceOf(HandoffUnavailableException::class, $this->attempt());
+        $this->assertCount(2, $this->history);
+    }
+
     public function test_a_config_published_before_the_setting_existed_still_pauses()
     {
         $handoff = config('zipstream.handoff');

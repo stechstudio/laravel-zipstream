@@ -46,7 +46,7 @@ class ServiceDriver implements HandoffDriver
 
     protected function post(string $body, array $headers, array $options, bool $saving): Ticket
     {
-        if (Cache::has($this->pauseKey())) {
+        if ($this->retryAfter() > 0 && Cache::has($this->pauseKey())) {
             throw new HandoffUnavailableException("The hand-off service at {$this->url()} failed less than {$this->retryAfter()} seconds ago, so this zip skipped it.");
         }
 
@@ -98,7 +98,7 @@ class ServiceDriver implements HandoffDriver
         $status = $response->getStatusCode();
         $health = json_decode((string) $response->getBody(), true);
 
-        if ($status !== 200 || !is_array($health) || !isset($health['versions'])) {
+        if ($status !== 200 || !is_array($health) || !is_array($health['versions'] ?? null)) {
             $where = $this->redirected($response) ? " (a redirect to {$response->getHeaderLine('Location')})" : '';
 
             throw new HandoffUnavailableException("The hand-off service at {$this->url()} answered {$status}{$where}, not a zipstream server's health reply.");
@@ -116,7 +116,8 @@ class ServiceDriver implements HandoffDriver
     protected function pause(\Throwable $failure): void
     {
         if (Cache::add($this->pauseKey(), true, $this->retryAfter())) {
-            event(new HandoffPaused($this->url(), $this->retryAfter(), $failure->getMessage()));
+            // A listener that can't send its alert mustn't cost the visitor their download.
+            rescue(fn () => event(new HandoffPaused($this->url(), $this->retryAfter(), $failure->getMessage())));
         }
     }
 
