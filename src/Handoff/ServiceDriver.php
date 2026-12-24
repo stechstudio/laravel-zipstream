@@ -5,9 +5,11 @@ namespace STS\ZipStream\Handoff;
 use GuzzleHttp\ClientInterface;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Exception\GuzzleException;
+use Illuminate\Support\Facades\Cache;
 use Psr\Http\Message\ResponseInterface;
 use STS\ZipStream\Builder;
 use STS\ZipStream\Contracts\HandoffDriver;
+use STS\ZipStream\Events\HandoffPaused;
 use STS\ZipStream\Exceptions\HandoffRefusedException;
 use STS\ZipStream\Exceptions\HandoffSaveFailedException;
 use STS\ZipStream\Exceptions\HandoffUnavailableException;
@@ -44,13 +46,24 @@ class ServiceDriver implements HandoffDriver
 
     protected function post(string $body, array $headers, array $options, bool $saving): Ticket
     {
+        if (Cache::has($this->pauseKey())) {
+            throw new HandoffUnavailableException("The hand-off service at {$this->url()} failed less than {$this->retryAfter()} seconds ago, so this zip skipped it.");
+        }
+
         try {
             $response = $this->http->request('POST', $this->url().'/zips', $options + [
                 'body' => $body,
                 'headers' => $headers + ['Content-Type' => 'application/json'],
             ]);
         } catch (GuzzleException $e) {
-            throw $this->classify($e);
+            $failure = $this->classify($e);
+
+            // A big save can time out on a healthy service, so only a DNS or TLS failure pauses it.
+            if (!$saving || $failure instanceof HandoffUnavailableException) {
+                $this->pause($failure);
+            }
+
+            throw $failure;
         }
 
         // Following a redirect would replay the signed list, or turn the POST into a GET.
@@ -66,7 +79,9 @@ class ServiceDriver implements HandoffDriver
                 throw new HandoffSaveFailedException("The hand-off service at {$this->url()} timed out (504) while saving the zip. It may still be writing it.");
             }
 
-            throw new HandoffUnavailableException("The hand-off service at {$this->url()} answered {$status}.");
+            $this->pause($failure = new HandoffUnavailableException("The hand-off service at {$this->url()} answered {$status}."));
+
+            throw $failure;
         }
 
         return $this->ticket($response);
@@ -89,7 +104,31 @@ class ServiceDriver implements HandoffDriver
             throw new HandoffUnavailableException("The hand-off service at {$this->url()} answered {$status}{$where}, not a zipstream server's health reply.");
         }
 
+        Cache::forget($this->pauseKey());
+
         return $health;
+    }
+
+    /**
+     * Skip this service for a while, so an outage doesn't make every visitor wait for it.
+     * The event fires once per pause: add() is false when another request got here first.
+     */
+    protected function pause(\Throwable $failure): void
+    {
+        if (Cache::add($this->pauseKey(), true, $this->retryAfter())) {
+            event(new HandoffPaused($this->url(), $this->retryAfter(), $failure->getMessage()));
+        }
+    }
+
+    protected function pauseKey(): string
+    {
+        return 'zipstream:handoff:paused:'.sha1($this->url());
+    }
+
+    protected function retryAfter(): int
+    {
+        // A config file published before this setting existed doesn't have it.
+        return (int) config('zipstream.handoff.retry_after', 60);
     }
 
     public function respond(Ticket $ticket, Builder $zip): StreamedResponse

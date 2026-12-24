@@ -129,9 +129,9 @@ class HandoffCheckCommand extends Command
 
         $this->components->info("Server: running build [{$build}] at {$url}.");
 
-        // Older or newer builds speak the same protocol, so a mismatch only warns.
+        // Older builds speak the same protocol, so one only warns.
         // zipstream-worker versions apart from zipstream-server, so its builds aren't compared.
-        if ($build !== $wanted && !str_starts_with($build, 'worker-')) {
+        if (version_compare($build, $wanted, '<') && !str_starts_with($build, 'worker-')) {
             $this->components->warn("Server: this app was tested with build {$wanted}.");
             $this->line('  Upgrade the service to it when you can.');
         }

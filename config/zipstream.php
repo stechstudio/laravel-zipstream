@@ -51,6 +51,7 @@ return [
         'secret'        => env('ZIPSTREAM_HANDOFF_SECRET'), // default: derived from APP_KEY
         'timeout'       => 2,           // seconds to connect before falling back
         'reply_timeout' => 30,          // seconds to wait for the reply, which may include size lookups
+        'retry_after'   => 60,          // seconds to skip a service that failed, before trying it again; 0 always tries it
         'save_timeout'  => null,        // seconds saveTo() waits for the server to write the zip; null waits as long as it takes
         'url_lifetime'  => 6 * 3600,    // presigned URL lifetime, seconds
         'callback_url'  => env('ZIPSTREAM_HANDOFF_CALLBACK_URL'), // default: the package route

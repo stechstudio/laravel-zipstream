@@ -493,8 +493,9 @@ A few things to keep in mind with the service driver:
 
 - The service doesn't have your S3 keys or access to your app's filesystem. It fetches files using presigned URLs, so every file must live on S3 or an accessible URL. Adding a local file, or caching/saving to a local path, throws a `HandoffNotSupportedException`. The service also blocks loopback and private IP addresses so URLs in a zip can't reach its internal network.
 - Because the app redirects the browser to another origin, make sure downloads start from a normal link, form, or `window.location` (see [Triggering downloads](#triggering-downloads)).
-- If your app runs on more than one instance, use a shared cache store (such as Redis or database). The callback reporting a finished download can hit any instance and reads the zip snapshot from cache.
+- If your app runs on more than one instance, use a shared cache store (such as Redis or database). The callback reporting a finished download can hit any instance and reads the zip snapshot from cache. Instances also use it to tell each other when the service is down.
 - If the service is down or its nginx returns 502, 503, or 504, the package logs a warning and falls back to PHP. `saveTo()` behaves the same way, except on a 504 or a dropped connection after the file list was already sent; in that case the service might still be writing, so it throws a `HandoffSaveFailedException` instead of writing a second time. DNS and certificate errors also go to your exception handler since they won't recover on their own.
+- After a failure like that, the package skips the service for 60 seconds and builds every zip with PHP, so an outage doesn't make each user wait for a timeout. The next zip after that tries the service again. Change the wait with `retry_after` in `config/zipstream.php` under `handoff`, or set it to `0` to always try. A refusal of a single zip, or a save that times out, doesn't pause the service. To end a pause early, run `php artisan zipstream:handoff-check`: it clears the pause as soon as the service answers.
 - `zipstream:install`, `zipstream:serve`, `zipstream:reload`, and `zipstream:status` are only for the local driver and don't apply here.
 
 <a name="run-the-service-on-a-cloudflare-worker"></a>
@@ -632,6 +633,8 @@ A handed-off zip dispatches two events instead of `ZipStreaming` and `ZipStreame
 - `ZipHandoffComplete($builder, $id, $status, $bytes, $error, $cacheStatus, $cacheError)` when the download ends. `$status` is `completed`, `failed`, or `cancelled` (when the user disconnects). `$cacheStatus` is `completed` or `failed` when the zip has a cache, and `null` otherwise.
 
 A handed-off `saveTo()` fires both events before returning.
+
+With the service driver, `HandoffPaused($url, $seconds, $error)` fires when the service fails and the package stops using it for a while. It fires once per pause, so you can listen for it to send yourself an alert. It only notices an outage when someone downloads a zip, so monitor the service's `/health` address too.
 
 In `ZipHandoffComplete`, the `$builder` instance is rebuilt from a snapshot in your cache. Its name, meta, fingerprint, and file list match the original, though its files can't be read again.
 

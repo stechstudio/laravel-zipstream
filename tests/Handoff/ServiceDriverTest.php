@@ -39,6 +39,9 @@ class ServiceDriverTest extends TestCase
 
         config(['zipstream.handoff.driver' => 'service', 'zipstream.handoff.service.url' => 'https://zips.test']);
 
+        // Several tests fail the service twice in a row. ServicePauseTest covers pausing.
+        config(['zipstream.handoff.retry_after' => 0]);
+
         $this->mock = new MockHandler();
         $stack = HandlerStack::create($this->mock);
         $stack->push(Middleware::history($this->history));
