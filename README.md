@@ -361,7 +361,7 @@ return Zip::create('photos.zip', $files)
 
 The resulting zip has the same files, filenames, and comments as one built by PHP. If the external builder is down or unreachable, the package logs a warning and falls back to streaming with PHP automatically.
 
-Handoff is off until you turn it on with `ZIPSTREAM_HANDOFF_ENABLED=true` in `.env`. If you cache config or routes, rebuild both caches afterward with `php artisan optimize`. While it's off, `->handoff()` streams with PHP, and the package registers no routes. Once it's on, the package adds two routes: `POST /_zipstream-callback`, which accepts only requests signed with your handoff secret, and `GET /_zipstream-check`, which needs a Laravel signed URL.
+Handoff is off until you turn it on with `ZIPSTREAM_HANDOFF_ENABLED=true` in `.env`. If you cache config, rebuild the cache afterward with `php artisan optimize`. While it's off, `->handoff()` streams with PHP. You can also set `zipstream.handoff.enabled` at runtime, such as for one tenant. The package adds two routes: `POST /_zipstream-callback`, which accepts only requests signed with your handoff secret, and `GET /_zipstream-check`, which needs a Laravel signed URL.
 
 > Upgrading from 5.15 or earlier? Handoff used to be on by default. If you use `->handoff()`, add `ZIPSTREAM_HANDOFF_ENABLED=true` to `.env`, or your zips quietly go back to streaming with PHP.
 
@@ -381,6 +381,7 @@ Handoff is off until you turn it on with `ZIPSTREAM_HANDOFF_ENABLED=true` in `.e
 - Go and the Worker start opening the next file while the current one is still streaming, whereas PHP opens files one at a time. Over a home connection, typical zips finished 2 to 3 times faster, and a 2,000-file zip finished 14 times faster. Inside AWS, where S3 latency is lower, the gap is smaller.
 - You don't have to size your PHP servers around zip downloads when one small Go process can handle them all. For the Cloudflare Worker, Cloudflare's $5/month Workers Paid plan covers roughly 12 TB of zips with no bandwidth charges. Since R2 has no egress fees (and Laravel Cloud's object storage runs on R2), the Worker fits Laravel Cloud especially well.
 - If the external builder is down or unreachable, the package logs a warning and falls back to PHP. If a zip uses something the builder doesn't support (like compression or a `then()` callback), `handoff()` throws an exception explaining why so you catch it during testing.
+- Raw data from `addRaw()` travels inside the request to the builder, so it's capped at 8 MB per zip. The package logs a warning and streams bigger ones with PHP. With the service driver, a lower request limit in front of the service, such as nginx's `client_max_body_size`, does the same. Files on S3 or at a URL have no such cap.
 
 Handed-off zips are always stored without compression. That's usually what you want for photos, videos, and archives anyway, since they don't compress well.
 
@@ -525,6 +526,7 @@ A few things to keep in mind with the service driver:
 
 Everything from [Set up Go as a service](#set-up-go-as-a-service) applies here as well, plus a few Cloudflare Worker limits:
 
+- Raw data from `addRaw()` is capped at 1 MB per zip.
 - Zips can be up to about 100 GB, and less when there are lots of files (every 10,000 files uses roughly as much CPU as 13 GB). Cloudflare cuts off requests after 5 minutes of CPU time, so the Worker rejects zips that would exceed it. If you've configured a [fallback Go service](#use-a-worker-and-a-go-service-together), it takes over; otherwise PHP streams the zip.
 - Uploads (caches and saves) max out at 100 MiB. Caches over 100 MiB are skipped while the download continues, and saves over 100 MiB fall back to PHP.
 - If a user disconnects mid-download, the Worker has at most 15 seconds to finish writing the cache. If it takes longer, the cache fails and `ZipHandoffComplete` reports it.
@@ -620,7 +622,6 @@ $size = Zip::create('photos.zip', $files)->handoff()->saveToDisk('s3', 'exports'
 - A `then()` callback
 - Deflate compression (in config or on an individual file)
 - A custom file type that doesn't implement `STS\ZipStream\Contracts\HandoffSource`
-- More than 1 MB of raw data from `addRaw()`
 - Local files, or caching/saving to a local path, when using the service driver
 
 Custom file types can opt into handoff by implementing `toHandoffSource()` and returning `['url' => ...]`, `['path' => ...]`, or `['data' => ...]`. To support caching or saving to a custom type, implement `toHandoffTarget()` and return `['path' => ...]`, or `['url' => ..., 'headers' => [...], 'max_size' => ...]` for an HTTP PUT.

@@ -177,6 +177,7 @@ class RealServerTest extends TestCase
 
                 return $zip;
             }, []],
+            'raw data at the limit' => [fn () => (new Builder())->addRaw(str_repeat('a', ListBuilder::MAX_DATA), 'big.txt'), []],
             'url source' => [fn () => (new Builder())
                 ->add(self::$webBase.'/'.basename(self::file('web.txt', str_repeat('from the web ', 1000))), 'web.txt')
                 ->addRaw('local', 'local.txt'), []],

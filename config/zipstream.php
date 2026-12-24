@@ -44,7 +44,7 @@ return [
 
     // Hand a download off to a zipstream server, freeing the PHP worker. See ->handoff().
     'handoff' => [
-        // Off by default: ->handoff() streams through PHP and the package registers no routes.
+        // Off by default: ->handoff() streams through PHP.
         'enabled'       => env('ZIPSTREAM_HANDOFF_ENABLED', false),
         'driver'        => env('ZIPSTREAM_HANDOFF_DRIVER', 'local'),
         'key'           => env('ZIPSTREAM_HANDOFF_KEY', env('APP_NAME')),

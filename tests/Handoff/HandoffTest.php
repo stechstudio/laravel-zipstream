@@ -15,9 +15,11 @@ use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Foundation\Exceptions\Handler;
+use Illuminate\Routing\RouteCollection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Route;
 use Orchestra\Testbench\TestCase;
 use STS\ZipStream\Builder;
 use STS\ZipStream\Events\ZipHandedOff;
@@ -282,8 +284,9 @@ class HandoffTest extends TestCase
 
     public function test_missing_callback_route_throws()
     {
-        // Handoff turned on after boot, as with cached routes built while it was off.
+        // As with routes cached by a release that only added them while handoff was on.
         config(['zipstream.handoff.callback_url' => null]);
+        Route::setRoutes(new RouteCollection());
 
         $this->expectException(HandoffNotConfiguredException::class);
         $this->expectExceptionMessage('php artisan optimize');
@@ -672,6 +675,31 @@ class HandoffTest extends TestCase
         $this->assertStreamsWithPhp($zip->response());
 
         $this->assertCount(0, $this->history);
+        Log::shouldHaveReceived('warning')->once();
+        $this->assertCount(0, $this->handler->reported);
+    }
+
+    public function test_raw_data_over_the_limit_streams_with_php()
+    {
+        $this->useService();
+        $this->mock->append($this->created());
+        $data = str_repeat('a', ListBuilder::MAX_DATA);
+
+        $this->assertTrue((new Builder())->addRaw($data, 'a.txt')->handoff()->response()->headers->has('Location'));
+        $this->assertFalse((new Builder())->addRaw($data, 'a.txt')->addRaw('b', 'b.txt')->handoff()->response()->headers->has('Location'));
+
+        $this->assertCount(1, $this->history);
+        Log::shouldHaveReceived('warning')->once()->withArgs(fn ($message, $context) => str_contains($context['reason'], (string) (ListBuilder::MAX_DATA + 1)));
+        $this->assertCount(0, $this->handler->reported);
+    }
+
+    public function test_a_proxy_refusing_a_big_request_streams_with_php()
+    {
+        $this->useService();
+        $this->mock->append(new Response(413, [], '<h1>413 Request Entity Too Large</h1>'));
+
+        $this->assertFalse($this->zip()->response()->headers->has('Location'));
+
         Log::shouldHaveReceived('warning')->once();
         $this->assertCount(0, $this->handler->reported);
     }
