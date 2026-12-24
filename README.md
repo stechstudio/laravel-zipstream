@@ -526,6 +526,7 @@ A few things to keep in mind with the service driver:
 
 Everything from [Set up Go as a service](#set-up-go-as-a-service) applies here as well, plus a few Cloudflare Worker limits:
 
+- Raw data from `addRaw()` is capped at 1 MB per zip.
 - Zips can be up to about 100 GB, and less when there are lots of files (every 10,000 files uses roughly as much CPU as 13 GB). Cloudflare cuts off requests after 5 minutes of CPU time, so the Worker rejects zips that would exceed it. If you've configured a [fallback Go service](#use-a-worker-and-a-go-service-together), it takes over; otherwise PHP streams the zip.
 - Uploads (caches and saves) max out at 100 MiB. Caches over 100 MiB are skipped while the download continues, and saves over 100 MiB fall back to PHP.
 - If a user disconnects mid-download, the Worker has at most 15 seconds to finish writing the cache. If it takes longer, the cache fails and `ZipHandoffComplete` reports it.
