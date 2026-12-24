@@ -381,6 +381,21 @@ class HandoffCheckTest extends TestCase
             ->assertExitCode(0);
     }
 
+    public function test_service_newer_than_this_package_does_not_warn()
+    {
+        $this->useService();
+        $this->mock->append(
+            $this->serviceHealthy('v99.0.0'),
+            new Response(302, ['Location' => 'https://zips.test/zips/abc']),
+            new Response(200, ['X-Zipstream-Server' => '99.0.0'], 'PK'),
+        );
+
+        $this->artisan('zipstream:handoff-check')
+            ->expectsOutputToContain('99.0.0')
+            ->doesntExpectOutputToContain('tested with build')
+            ->assertExitCode(0);
+    }
+
     public function test_service_on_a_cloudflare_worker_skips_the_build_check()
     {
         $this->useService();
