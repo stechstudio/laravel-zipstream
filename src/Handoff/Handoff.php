@@ -28,7 +28,7 @@ class Handoff
      */
     public static function secret(): string
     {
-        if ($secret = (string) config('zipstream.handoff.secret')) {
+        if (($secret = (string) config('zipstream.handoff.secret')) !== '') {
             return $secret;
         }
         $key = (string) config('app.key');
@@ -43,8 +43,8 @@ class Handoff
     {
         return array_values(array_unique(array_filter([
             self::secret(),
-            // Skips an entry that isn't an array, which mustn't break other servers' callbacks.
-            ...array_map(fn ($server) => is_array($server) ? (string) ($server['secret'] ?? '') : '', array_values(NamedServer::all())),
+            // Skips a malformed server, which mustn't break the others' callbacks.
+            ...array_map(fn ($server) => NamedServer::valid($server) ? (string) ($server['secret'] ?? '') : '', array_values(NamedServer::all())),
         ], fn (string $secret) => $secret !== '')));
     }
 

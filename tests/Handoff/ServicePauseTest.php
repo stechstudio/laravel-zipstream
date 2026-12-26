@@ -25,6 +25,8 @@ use Throwable;
 /** After the service fails, zips skip it for a while instead of each waiting for it. */
 class ServicePauseTest extends TestCase
 {
+    use GuzzleFailures;
+
     protected array $history = [];
 
     protected MockHandler $mock;
@@ -270,10 +272,9 @@ class ServicePauseTest extends TestCase
     /** A big zip can take longer to save than nginx or save_timeout allows, on a healthy service. */
     public function test_a_save_that_times_out_does_not_pause()
     {
-        $request = new Request('POST', 'https://zips.test/zips');
         $this->mock->append(
             $this->badGateway(504),
-            new ConnectException('cURL error 28: Operation timed out', $request, null, ['size_upload' => 10]),
+            $this->afterSending('cURL error 28: Operation timed out', 28),
             $this->created(),
         );
 
@@ -286,19 +287,17 @@ class ServicePauseTest extends TestCase
 
     public static function neverSent(): array
     {
-        $request = new Request('POST', 'https://zips.test/zips');
-
         return [
-            'refused' => [new ConnectException('cURL error 7: Failed to connect', $request, null, ['errno' => 7, 'size_upload' => 0.0])],
-            'connect timeout' => [new ConnectException('cURL error 28: Connection timed out', $request, null, ['errno' => 28, 'size_upload' => 0.0])],
+            'refused' => ['cURL error 7: Failed to connect', 7],
+            'connect timeout' => ['cURL error 28: Connection timed out', 28],
         ];
     }
 
     /** @dataProvider neverSent */
     #[DataProvider('neverSent')]
-    public function test_a_save_that_cannot_connect_pauses(ConnectException $failure)
+    public function test_a_save_that_cannot_connect_pauses(string $message, int $errno)
     {
-        $this->mock->append($failure);
+        $this->mock->append($this->notSent($message, $errno));
 
         $this->assertInstanceOf(ConnectException::class, $this->attempt('save'));
         $this->assertInstanceOf(HandoffUnavailableException::class, $this->attempt('save'));

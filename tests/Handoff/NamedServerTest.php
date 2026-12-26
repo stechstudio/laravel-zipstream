@@ -352,14 +352,22 @@ class NamedServerTest extends TestCase
 
     public function test_a_malformed_server_does_not_break_the_others()
     {
-        config(['zipstream.handoff.servers' => ['bad' => 'https://bad.test'] + config('zipstream.handoff.servers')]);
+        config(['zipstream.handoff.servers' => [
+            'bad' => 'https://bad.test',
+            'worse' => ['url' => 'https://worse.test', 'secret' => ['nested']],
+        ] + config('zipstream.handoff.servers')]);
 
         $this->postCallback('main-secret')->assertNoContent();
         $this->postCallback('us-secret')->assertNoContent();
 
-        $this->expectException(HandoffNotConfiguredException::class);
-        $this->expectExceptionMessage('[bad] hand-off server in zipstream.handoff.servers must be an array');
-        $this->zip()->handoff('bad')->response();
+        foreach (['bad', 'worse'] as $name) {
+            try {
+                $this->zip()->handoff($name)->response();
+                $this->fail('no exception');
+            } catch (HandoffNotConfiguredException $e) {
+                $this->assertStringContainsString("The [{$name}] hand-off server in zipstream.handoff.servers must be", $e->getMessage());
+            }
+        }
     }
 
     public function test_zero_is_a_name_and_a_key_like_any_other()
@@ -373,6 +381,17 @@ class NamedServerTest extends TestCase
         $this->serverPasses('https://zero.test');
         $this->artisan('zipstream:handoff-check', ['--server' => '0'])->assertExitCode(0);
         $this->assertStringContainsString('server=0', $this->history[2]['request']->getUri()->getQuery());
+    }
+
+    public function test_zero_is_a_secret_like_any_other()
+    {
+        config(['zipstream.handoff.secret' => '0']);
+        $this->mock->append($this->created());
+
+        $this->zip()->handoff('eu')->response();
+
+        $this->assertSentTo('https://eu.test/zips', 'main-key', '0');
+        $this->postCallback('0')->assertNoContent();
     }
 
     public function test_callbacks_signed_with_another_or_an_empty_secret_are_refused()

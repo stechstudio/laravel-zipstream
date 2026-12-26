@@ -27,8 +27,8 @@ class NamedServer
             "There's no hand-off server named [{$name}]. Add it to zipstream.handoff.servers."
         );
 
-        if (!is_array($server)) {
-            throw new HandoffNotConfiguredException("The [{$name}] hand-off server in zipstream.handoff.servers must be an array with a url.");
+        if (!self::valid($server)) {
+            throw new HandoffNotConfiguredException("The [{$name}] hand-off server in zipstream.handoff.servers must be an array whose url, key and secret are strings.");
         }
 
         $setting = fn (string $key) => (string) (filled($server[$key] ?? null) ? $server[$key] : config("zipstream.handoff.{$key}"));
@@ -40,6 +40,15 @@ class NamedServer
             // Never the one derived from APP_KEY: a service on another box can't know it.
             $setting('secret'),
         );
+    }
+
+    /** Whether a server's settings are an array, and each one is text or left out. */
+    public static function valid(mixed $server): bool
+    {
+        return is_array($server) && array_filter(
+            [$server['url'] ?? null, $server['key'] ?? null, $server['secret'] ?? null],
+            fn ($value) => $value !== null && !is_scalar($value)
+        ) === [];
     }
 
     /** Every named server's settings, by name. A config file published before they existed has none. */
