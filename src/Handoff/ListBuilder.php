@@ -117,10 +117,13 @@ class ListBuilder
     }
 
     /**
-     * Why the server can't write this cache() or saveTo() output, or null.
+     * Why the server can't write this cache() or saveTo() output, or null. $service is whether it
+     * runs on another box; null goes by the configured driver.
      */
-    public static function targetProblem(mixed $output, string $method, bool $service): ?string
+    public static function targetProblem(mixed $output, string $method, ?bool $service = null): ?string
     {
+        $service ??= config('zipstream.handoff.driver') === 'service';
+
         if (!$output instanceof FileContract) {
             return "{$method} to a stream can't be handed off; pass a file path or disk";
         }

@@ -4,9 +4,11 @@ namespace STS\ZipStream\Tests\Handoff;
 
 use Aws\S3\S3Client;
 use GuzzleHttp\Client;
+use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
+use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Support\Facades\Event;
 use Orchestra\Testbench\TestCase;
@@ -258,8 +260,19 @@ class NamedServerTest extends TestCase
         $path = sys_get_temp_dir().'/zs-named-'.bin2hex(random_bytes(4)).'.zip';
         $client = new S3Client(['version' => 'latest', 'region' => 'us-east-1', 'credentials' => ['key' => 'k', 'secret' => 's']]);
 
-        // Handed off to S3, but written here by PHP, so nothing leaves the test.
-        $output = new class('s3://bucket/out.zip', $path) extends S3File {
+        try {
+            $this->zip()->handoff('us.east')->saveTo($this->s3FileWrittenTo($path)->setS3Client($client));
+            $this->assertFileExists($path);
+        } finally {
+            @unlink($path);
+        }
+        $this->assertCount(1, $this->history);
+    }
+
+    /** An S3 file to hand off, but written to $path when PHP saves it, so nothing leaves the test. */
+    protected function s3FileWrittenTo(string $path): S3File
+    {
+        return new class('s3://bucket/out.zip', $path) extends S3File {
             public function __construct(string $source, protected string $path)
             {
                 parent::__construct($source);
@@ -275,14 +288,26 @@ class NamedServerTest extends TestCase
                 return parent::toHandoffTarget();
             }
         };
+    }
+
+    public function test_a_save_that_cannot_connect_pauses_only_its_server()
+    {
+        Event::fake([HandoffPaused::class]);
+        $this->mock->append(new ConnectException('cURL error 7: Failed to connect', new Request('POST', '/zips')), $this->created());
+        $path = sys_get_temp_dir().'/zs-named-'.bin2hex(random_bytes(4));
+        $client = new S3Client(['version' => 'latest', 'region' => 'us-east-1', 'credentials' => ['key' => 'k', 'secret' => 's']]);
 
         try {
-            $this->zip()->handoff('us.east')->saveTo($output->setS3Client($client));
+            $this->zip()->handoff('us.east')->saveTo($this->s3FileWrittenTo($path)->setS3Client($client));
             $this->assertFileExists($path);
         } finally {
             @unlink($path);
         }
-        $this->assertCount(1, $this->history);
+
+        $this->assertNull($this->location('us.east'));
+        $this->assertSame('https://eu.test/zips/abc', $this->location('eu'));
+        Event::assertDispatchedTimes(HandoffPaused::class, 1);
+        Event::assertDispatched(HandoffPaused::class, fn ($e) => $e->server === 'us.east');
     }
 
     public function test_checking_a_server_ends_only_its_own_pause()
@@ -323,6 +348,31 @@ class NamedServerTest extends TestCase
         }
 
         Event::assertDispatchedTimes(ZipHandoffComplete::class, 2);
+    }
+
+    public function test_a_malformed_server_does_not_break_the_others()
+    {
+        config(['zipstream.handoff.servers' => ['bad' => 'https://bad.test'] + config('zipstream.handoff.servers')]);
+
+        $this->postCallback('main-secret')->assertNoContent();
+        $this->postCallback('us-secret')->assertNoContent();
+
+        $this->expectException(HandoffNotConfiguredException::class);
+        $this->expectExceptionMessage('[bad] hand-off server in zipstream.handoff.servers must be an array');
+        $this->zip()->handoff('bad')->response();
+    }
+
+    public function test_zero_is_a_name_and_a_key_like_any_other()
+    {
+        config(['zipstream.handoff.servers' => [['url' => 'https://zero.test', 'key' => '0']]]);
+        $this->mock->append($this->created());
+
+        $this->zip()->handoff('0')->response();
+        $this->assertSentTo('https://zero.test/zips', '0', 'main-secret');
+
+        $this->serverPasses('https://zero.test');
+        $this->artisan('zipstream:handoff-check', ['--server' => '0'])->assertExitCode(0);
+        $this->assertStringContainsString('server=0', $this->history[2]['request']->getUri()->getQuery());
     }
 
     public function test_callbacks_signed_with_another_or_an_empty_secret_are_refused()

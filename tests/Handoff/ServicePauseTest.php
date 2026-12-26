@@ -284,6 +284,41 @@ class ServicePauseTest extends TestCase
         Event::assertNotDispatched(HandoffPaused::class);
     }
 
+    public static function neverSent(): array
+    {
+        $request = new Request('POST', 'https://zips.test/zips');
+
+        return [
+            'refused' => [new ConnectException('cURL error 7: Failed to connect', $request, null, ['errno' => 7, 'size_upload' => 0.0])],
+            'connect timeout' => [new ConnectException('cURL error 28: Connection timed out', $request, null, ['errno' => 28, 'size_upload' => 0.0])],
+        ];
+    }
+
+    /** @dataProvider neverSent */
+    #[DataProvider('neverSent')]
+    public function test_a_save_that_cannot_connect_pauses(ConnectException $failure)
+    {
+        $this->mock->append($failure);
+
+        $this->assertInstanceOf(ConnectException::class, $this->attempt('save'));
+        $this->assertInstanceOf(HandoffUnavailableException::class, $this->attempt('save'));
+        $this->assertInstanceOf(HandoffUnavailableException::class, $this->attempt());
+
+        $this->assertCount(1, $this->history);
+        Event::assertDispatchedTimes(HandoffPaused::class, 1);
+    }
+
+    public function test_a_service_without_version_1_stays_paused()
+    {
+        $this->mock->append($this->badGateway(), new Response(200, [], json_encode(['versions' => [2], 'build' => 'v9.0.0'])));
+        $this->attempt();
+
+        $this->driver()->health();
+
+        $this->assertInstanceOf(HandoffUnavailableException::class, $this->attempt());
+        $this->assertCount(2, $this->history);
+    }
+
     public function test_a_healthy_check_ends_the_pause()
     {
         $this->mock->append(

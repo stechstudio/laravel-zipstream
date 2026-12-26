@@ -27,12 +27,18 @@ class NamedServer
             "There's no hand-off server named [{$name}]. Add it to zipstream.handoff.servers."
         );
 
+        if (!is_array($server)) {
+            throw new HandoffNotConfiguredException("The [{$name}] hand-off server in zipstream.handoff.servers must be an array with a url.");
+        }
+
+        $setting = fn (string $key) => (string) (filled($server[$key] ?? null) ? $server[$key] : config("zipstream.handoff.{$key}"));
+
         return new self(
             $name,
             rtrim((string) ($server['url'] ?? ''), '/'),
-            (string) (($server['key'] ?? '') ?: config('zipstream.handoff.key')),
+            $setting('key'),
             // Never the one derived from APP_KEY: a service on another box can't know it.
-            (string) (($server['secret'] ?? '') ?: config('zipstream.handoff.secret')),
+            $setting('secret'),
         );
     }
 

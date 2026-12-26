@@ -23,7 +23,7 @@ class HandoffCheckCommand extends Command
 
     public function handle(Server $server): int
     {
-        if ($name = $this->option('server')) {
+        if (($name = $this->option('server')) !== null) {
             return $this->checkNamed($server, $name);
         }
 
@@ -182,7 +182,7 @@ class HandoffCheckCommand extends Command
             $this->line('  Upgrade the service to it when you can.');
         }
 
-        $check = URL::temporarySignedRoute('zipstream.handoff.check', now()->addMinute(), array_filter(['server' => $name]));
+        $check = URL::temporarySignedRoute('zipstream.handoff.check', now()->addMinute(), $name === null ? [] : ['server' => $name]);
         $http = app('zipstream.handoff.http');
 
         try {

@@ -43,7 +43,8 @@ class Handoff
     {
         return array_values(array_unique(array_filter([
             self::secret(),
-            ...array_map(fn (array $server) => (string) ($server['secret'] ?? ''), array_values(NamedServer::all())),
+            // Skips an entry that isn't an array, which mustn't break other servers' callbacks.
+            ...array_map(fn ($server) => is_array($server) ? (string) ($server['secret'] ?? '') : '', array_values(NamedServer::all())),
         ], fn (string $secret) => $secret !== '')));
     }
 

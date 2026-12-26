@@ -58,8 +58,8 @@ class ServiceDriver implements HandoffDriver
         } catch (GuzzleException $e) {
             $failure = $this->classify($e);
 
-            // A big save can time out on a healthy service, so only a DNS or TLS failure pauses it.
-            if (!$saving || $failure instanceof HandoffUnavailableException) {
+            // A big save can time out on a healthy service, so only one that never got the list pauses it.
+            if (!$saving || $failure instanceof HandoffUnavailableException || $this->neverSent($failure)) {
                 $this->pause($failure);
             }
 
@@ -104,9 +104,22 @@ class ServiceDriver implements HandoffDriver
             throw new HandoffUnavailableException("The hand-off service at {$this->url()} answered {$status}{$where}, not a zipstream server's health reply.");
         }
 
-        Cache::forget($this->pauseKey());
+        // One that doesn't speak this package's protocol can't take zips yet.
+        if (in_array(ListBuilder::VERSION, $health['versions'], true)) {
+            Cache::forget($this->pauseKey());
+        }
 
         return $health;
+    }
+
+    /**
+     * Whether the connection failed before any of the list was sent. Guzzle 7 also raises a
+     * ConnectException for a timeout or dropped connection after sending.
+     */
+    protected function neverSent(\Throwable $e): bool
+    {
+        return $e instanceof ConnectException
+            && (!method_exists($e, 'getHandlerContext') || ($e->getHandlerContext()['size_upload'] ?? 0) == 0);
     }
 
     /**
