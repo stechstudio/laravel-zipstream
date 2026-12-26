@@ -179,8 +179,15 @@ class RealServiceTest extends TestCase
             'zipstream.handoff.service.url' => null,
             'zipstream.handoff.key' => 'main',
             'zipstream.handoff.secret' => 'main-secret',
-            'zipstream.handoff.servers' => ['eu' => ['url' => self::$url, 'key' => 'test', 'secret' => 'test-secret']],
+            'zipstream.handoff.servers' => [
+                'eu' => ['url' => self::$url, 'key' => 'test', 'secret' => 'test-secret'],
+                'down' => ['url' => 'http://127.0.0.1:1'],
+            ],
         ]);
+
+        // One server being down must not stop the other.
+        $down = (new Builder())->setName('photos.zip')->addRaw('hello', 'a.txt')->handoff('down')->response();
+        $this->assertNull($down->headers->get('Location'));
 
         $response = (new Builder())->setName('photos.zip')->addRaw('hello', 'a.txt')->handoff('eu')->response();
         $path = self::$dir.'/named.zip';

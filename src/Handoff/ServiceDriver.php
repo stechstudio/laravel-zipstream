@@ -29,8 +29,8 @@ class ServiceDriver implements HandoffDriver
      */
     protected const MISCONFIGURED = [6, 35, 51, 58, 60, 77, 83, 90, 91];
 
-    /** $baseUrl is the service's address, such as a named server's; null means ZIPSTREAM_HANDOFF_URL. */
-    public function __construct(protected ClientInterface $http, protected ?string $baseUrl = null)
+    /** $baseUrl is the service's address; null means ZIPSTREAM_HANDOFF_URL. $name is a named server's. */
+    public function __construct(protected ClientInterface $http, protected ?string $baseUrl = null, protected ?string $name = null)
     {
     }
 
@@ -117,7 +117,7 @@ class ServiceDriver implements HandoffDriver
     {
         if (Cache::add($this->pauseKey(), true, $this->retryAfter())) {
             // A listener that can't send its alert mustn't cost the visitor their download.
-            rescue(fn () => event(new HandoffPaused($this->url(), $this->retryAfter(), $failure->getMessage())));
+            rescue(fn () => event(new HandoffPaused($this->url(), $this->retryAfter(), $failure->getMessage(), $this->name)));
         }
     }
 

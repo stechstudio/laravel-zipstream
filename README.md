@@ -584,7 +584,7 @@ If your app stores files in more than one region, run a zip server near each buc
 - A named server can be a Go service or a Worker, and it works whatever `ZIPSTREAM_HANDOFF_DRIVER` is set to. `ZIPSTREAM_HANDOFF_ENABLED` turns them all on or off.
 - `handoff()` or `handoff(null)` uses the main server from `.env`.
 - PHP builds the zip if the server is listed with an empty `url`, so you can set up one region at a time. A name that isn't listed throws a `HandoffNotConfiguredException`.
-- If one server is down, only its zips go to PHP. `ZIPSTREAM_HANDOFF_FALLBACK_URL` backs up the main server, not these.
+- If one server is down, PHP builds its zips for 60 seconds before trying it again, as with the main service. The other servers aren't affected. `handoff-check --server=` ends that server's pause early. `ZIPSTREAM_HANDOFF_FALLBACK_URL` backs up the main server, not these.
 - S3 links are signed for the region of the disk or S3 client you add each file with, so give each bucket its own.
 
 ### Read S3 files through CloudFront
@@ -671,7 +671,7 @@ A handed-off zip dispatches two events instead of `ZipStreaming` and `ZipStreame
 
 A handed-off `saveTo()` fires both events before returning.
 
-With the service driver, `HandoffPaused($url, $seconds, $error)` fires when the service fails and the package stops using it for a while. It fires once per pause, so you can listen for it to send yourself an alert. It only notices an outage when someone downloads a zip, so monitor the service's `/health` address too.
+With the service driver, `HandoffPaused($url, $seconds, $error, $server)` fires when the service fails and the package stops using it for a while. It fires once per pause, so you can listen for it to send yourself an alert. `$server` is the name of a [named server](#use-a-server-in-each-region), or `null` for the main service. It only notices an outage when someone downloads a zip, so monitor the service's `/health` address too.
 
 In `ZipHandoffComplete`, the `$builder` instance is rebuilt from a snapshot in your cache. Its name, meta, fingerprint, and file list match the original, though its files can't be read again.
 

@@ -11,6 +11,7 @@ use GuzzleHttp\Psr7\Response;
 use Illuminate\Support\Facades\Event;
 use Orchestra\Testbench\TestCase;
 use STS\ZipStream\Builder;
+use STS\ZipStream\Events\HandoffPaused;
 use STS\ZipStream\Events\ZipHandoffComplete;
 use STS\ZipStream\Exceptions\HandoffNotConfiguredException;
 use STS\ZipStream\Exceptions\HandoffNotSupportedException;
@@ -194,15 +195,111 @@ class NamedServerTest extends TestCase
         $this->assertCount(1, $this->history);
     }
 
-    public function test_one_server_failing_leaves_the_others_working()
+    protected function location(?string $server): ?string
     {
-        $this->mock->append(new Response(502, [], '<html>Bad Gateway</html>'), $this->created());
+        return $this->zip()->handoff($server)->response()->headers->get('Location');
+    }
 
-        $this->assertNull($this->zip()->handoff('us.east')->response()->headers->get('Location'));
-        $this->assertNull($this->zip()->handoff('us.east')->response()->headers->get('Location'));
+    protected function badGateway(): Response
+    {
+        return new Response(502, [], '<html>Bad Gateway</html>');
+    }
+
+    public function test_a_failed_server_is_paused_while_the_others_keep_working()
+    {
+        Event::fake([HandoffPaused::class]);
+        config(['zipstream.handoff.driver' => 'service', 'zipstream.handoff.service.url' => 'https://main.test']);
+        $this->mock->append($this->badGateway(), $this->created(), $this->created(), $this->created());
+
+        // The first zip finds it down, and the next skips it.
+        $this->assertNull($this->location('us.east'));
+        $this->assertNull($this->location('us.east'));
         $this->assertCount(1, $this->history);
 
-        $this->assertSame('https://eu.test/zips/abc', $this->zip()->handoff('eu')->response()->headers->get('Location'));
+        $this->assertSame('https://eu.test/zips/abc', $this->location('eu'));
+        $this->assertSame('https://main.test/zips/abc', $this->location(null));
+
+        $this->travel(61)->seconds();
+        $this->assertSame('https://us.test/zips/abc', $this->location('us.east'));
+
+        Event::assertDispatchedTimes(HandoffPaused::class, 1);
+        Event::assertDispatched(HandoffPaused::class, fn ($e) => $e->server === 'us.east' && $e->url === 'https://us.test');
+    }
+
+    public function test_the_main_service_failing_does_not_pause_named_servers()
+    {
+        Event::fake([HandoffPaused::class]);
+        config(['zipstream.handoff.driver' => 'service', 'zipstream.handoff.service.url' => 'https://main.test']);
+        $this->mock->append($this->badGateway(), $this->created());
+
+        $this->assertNull($this->location(null));
+        $this->assertSame('https://eu.test/zips/abc', $this->location('eu'));
+
+        Event::assertDispatched(HandoffPaused::class, fn ($e) => $e->server === null && $e->url === 'https://main.test');
+    }
+
+    public function test_each_failed_server_is_paused_and_reported()
+    {
+        Event::fake([HandoffPaused::class]);
+        $this->mock->append($this->badGateway(), $this->badGateway());
+
+        foreach (['us.east', 'eu', 'us.east', 'eu'] as $server) {
+            $this->assertNull($this->location($server));
+        }
+
+        $this->assertCount(2, $this->history);
+        Event::assertDispatchedTimes(HandoffPaused::class, 2);
+    }
+
+    public function test_a_paused_server_is_skipped_for_saves_too()
+    {
+        $this->mock->append($this->badGateway());
+        $this->location('us.east');
+        $path = sys_get_temp_dir().'/zs-named-'.bin2hex(random_bytes(4)).'.zip';
+        $client = new S3Client(['version' => 'latest', 'region' => 'us-east-1', 'credentials' => ['key' => 'k', 'secret' => 's']]);
+
+        // Handed off to S3, but written here by PHP, so nothing leaves the test.
+        $output = new class('s3://bucket/out.zip', $path) extends S3File {
+            public function __construct(string $source, protected string $path)
+            {
+                parent::__construct($source);
+            }
+
+            protected function buildWritableStream(): \STS\ZipStream\OutputStream
+            {
+                return new \STS\ZipStream\OutputStream(fopen($this->path, 'wb'));
+            }
+
+            public function toHandoffTarget(): array
+            {
+                return parent::toHandoffTarget();
+            }
+        };
+
+        try {
+            $this->zip()->handoff('us.east')->saveTo($output->setS3Client($client));
+            $this->assertFileExists($path);
+        } finally {
+            @unlink($path);
+        }
+        $this->assertCount(1, $this->history);
+    }
+
+    public function test_checking_a_server_ends_only_its_own_pause()
+    {
+        $this->mock->append($this->badGateway(), $this->badGateway());
+        $this->location('us.east');
+        $this->location('eu');
+
+        $this->serverPasses('https://us.test');
+        $this->artisan('zipstream:handoff-check', ['--server' => 'us.east'])->assertExitCode(0);
+        $sent = count($this->history);
+
+        $this->assertNull($this->location('eu'));
+        $this->assertCount($sent, $this->history);
+
+        $this->mock->append($this->created());
+        $this->assertSame('https://us.test/zips/abc', $this->location('us.east'));
     }
 
     protected function postCallback(string $secret)

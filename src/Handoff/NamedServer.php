@@ -56,6 +56,6 @@ class NamedServer
 
     public function driver(): ServiceDriver
     {
-        return new ServiceDriver(app('zipstream.handoff.http'), $this->url);
+        return new ServiceDriver(app('zipstream.handoff.http'), $this->url, $this->name);
     }
 }
