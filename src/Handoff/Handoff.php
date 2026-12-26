@@ -28,12 +28,24 @@ class Handoff
      */
     public static function secret(): string
     {
-        if ($secret = (string) config('zipstream.handoff.secret')) {
+        if (($secret = (string) config('zipstream.handoff.secret')) !== '') {
             return $secret;
         }
         $key = (string) config('app.key');
 
         return $key === '' ? '' : hash_hmac('sha256', 'zipstream-handoff', $key);
+    }
+
+    /**
+     * Every secret a server may sign a callback with: the main one, and each named server's own.
+     */
+    public static function secrets(): array
+    {
+        return array_values(array_unique(array_filter([
+            self::secret(),
+            // Skips a malformed server, which mustn't break the others' callbacks.
+            ...array_map(fn ($server) => NamedServer::valid($server) ? (string) ($server['secret'] ?? '') : '', array_values(NamedServer::all())),
+        ], fn (string $secret) => $secret !== '')));
     }
 
     /**
@@ -54,12 +66,12 @@ class Handoff
             ?? ($fallback === '' ? null : self::urlProblem($fallback, 'ZIPSTREAM_HANDOFF_FALLBACK_URL'));
     }
 
-    protected static function urlProblem(string $url, string $env): ?string
+    public static function urlProblem(string $url, string $setting): ?string
     {
         $parts = parse_url($url) ?: [];
 
         if (!in_array($parts['scheme'] ?? null, ['http', 'https'], true) || empty($parts['host'])) {
-            return "{$env} must be a full URL such as https://zips.example.com, not {$url}.";
+            return "{$setting} must be a full URL such as https://zips.example.com, not {$url}.";
         }
 
         return null;
@@ -79,6 +91,19 @@ class Handoff
     }
 
     /**
+     * The driver for the server this zip asked for, and the fallback for zips it refuses.
+     * A named server has no fallback: ZIPSTREAM_HANDOFF_FALLBACK_URL backs up the main one.
+     *
+     * @return array{HandoffDriver, ?HandoffDriver}
+     */
+    protected static function drivers(Builder $zip): array
+    {
+        return ($name = $zip->getHandoffServer()) === null
+            ? [app(HandoffDriver::class), self::fallback()]
+            : [NamedServer::find($name)->driver(), null];
+    }
+
+    /**
      * Pass the download to the hand-off server, or return null to stream it with PHP.
      */
     public static function respond(Builder $zip): ?StreamedResponse
@@ -87,7 +112,9 @@ class Handoff
             return null;
         }
 
-        if (!$sent = self::create(app(HandoffDriver::class), $request, self::fallback())) {
+        [$driver, $fallback] = self::drivers($zip);
+
+        if (!$sent = self::create($driver, $request, $fallback)) {
             return null;
         }
 
@@ -159,7 +186,9 @@ class Handoff
             return null;
         }
 
-        if (!$ticket = self::saveWith(app(HandoffDriver::class), $request, self::fallback())) {
+        [$driver, $fallback] = self::drivers($zip);
+
+        if (!$ticket = self::saveWith($driver, $request, $fallback)) {
             return null;
         }
 
@@ -261,11 +290,24 @@ class Handoff
             return null;
         }
 
-        if (config('zipstream.handoff.driver') === 'service' && $problem = self::serviceConfigProblem()) {
+        $server = $zip->getHandoffServer() === null ? null : NamedServer::find($zip->getHandoffServer());
+
+        // Listed but with no address: this server isn't set up yet, so PHP does its zips.
+        if ($server?->url === '') {
+            return null;
+        }
+
+        $problem = match (true) {
+            $server !== null => $server->problem(),
+            config('zipstream.handoff.driver') === 'service' => self::serviceConfigProblem(),
+            default => null,
+        };
+
+        if ($problem) {
             throw new HandoffNotConfiguredException("{$problem} Or set ZIPSTREAM_HANDOFF_ENABLED=false.");
         }
 
-        $secret = self::secret();
+        $secret = $server ? $server->secret : self::secret();
 
         if ($secret === '') {
             throw new HandoffNotConfiguredException('Set APP_KEY or ZIPSTREAM_HANDOFF_SECRET to use handoff(), or set ZIPSTREAM_HANDOFF_ENABLED=false.');
@@ -282,7 +324,7 @@ class Handoff
         }
 
         // problems() has ruled out a save output that isn't a HandoffTarget.
-        $list = ListBuilder::build($zip, (string) config('zipstream.handoff.key'), self::callbackUrl(), $files, $save);
+        $list = ListBuilder::build($zip, $server ? $server->key : (string) config('zipstream.handoff.key'), self::callbackUrl(), $files, $save);
 
         if ($reason = ListBuilder::unsendable($list)) {
             return self::unsendable($reason, $doing);

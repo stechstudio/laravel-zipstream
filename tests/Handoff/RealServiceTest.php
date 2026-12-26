@@ -9,6 +9,7 @@ use Orchestra\Testbench\TestCase;
 use STS\ZipStream\Builder;
 use STS\ZipStream\Contracts\HandoffDriver;
 use STS\ZipStream\Events\ZipHandedOff;
+use STS\ZipStream\Events\ZipHandoffComplete;
 use STS\ZipStream\Exceptions\HandoffNotSupportedException;
 use STS\ZipStream\Exceptions\HandoffRefusedException;
 use STS\ZipStream\Handoff\ListBuilder;
@@ -170,6 +171,46 @@ class RealServiceTest extends TestCase
         (new Client())->get($location, ['sink' => $path]);
 
         return $path;
+    }
+
+    public function test_a_named_server_with_its_own_key_and_secret()
+    {
+        config([
+            'zipstream.handoff.driver' => 'local',
+            'zipstream.handoff.service.url' => null,
+            'zipstream.handoff.callback_url' => self::$webBase.'/callback.php',
+            'zipstream.handoff.key' => 'main',
+            'zipstream.handoff.secret' => 'main-secret',
+            'zipstream.handoff.servers' => [
+                'eu' => ['url' => self::$url, 'key' => 'test', 'secret' => 'test-secret'],
+                'down' => ['url' => 'http://127.0.0.1:1'],
+            ],
+        ]);
+
+        // Keeps the server's callback, so the test can pass it on to the app.
+        self::webFile('callback.php', '<?php file_put_contents(__DIR__."/callback.tmp", json_encode([file_get_contents("php://input"), $_SERVER])); rename(__DIR__."/callback.tmp", __DIR__."/callback.json");');
+        Event::fake([ZipHandedOff::class, ZipHandoffComplete::class]);
+
+        // One server being down must not stop the other.
+        $down = (new Builder())->setName('photos.zip')->addRaw('hello', 'a.txt')->handoff('down')->response();
+        $this->assertNull($down->headers->get('Location'));
+
+        $response = (new Builder())->setName('photos.zip')->addRaw('hello', 'a.txt')->handoff('eu')->response();
+        $path = self::$dir.'/named.zip';
+        (new Client())->get($response->headers->get('Location'), ['sink' => $path]);
+
+        $zip = new \ZipArchive();
+        $this->assertTrue($zip->open($path));
+        $this->assertSame('hello', $zip->getFromName('a.txt'));
+
+        $saved = self::$dir.'/files/callback.json';
+        for ($i = 0; $i < 100 && !file_exists($saved); $i++) {
+            usleep(50_000);
+        }
+        [$body, $server] = json_decode(file_get_contents($saved), true);
+        $headers = array_filter($server, fn ($name) => str_starts_with($name, 'HTTP_X_ZIPSTREAM'), ARRAY_FILTER_USE_KEY);
+        $this->call('POST', '/_zipstream-callback', [], [], [], $headers + ['CONTENT_TYPE' => 'application/json'], $body)->assertNoContent();
+        Event::assertDispatched(ZipHandoffComplete::class, fn ($e) => $e->status === 'completed' && $e->builder->getOutputName() === 'photos.zip');
     }
 
     protected function sign(Builder $zip): array

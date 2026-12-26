@@ -35,11 +35,11 @@ class ListBuilder
         $files ??= self::files($zip);
         $problems = [];
 
-        if ($zip->hasCache() && $problem = self::targetProblem($zip->getCacheOutput(), 'cache()')) {
+        if ($zip->hasCache() && $problem = self::targetProblem($zip->getCacheOutput(), 'cache()', self::service($zip))) {
             $problems[] = $problem;
         }
 
-        if ($save !== null && $problem = self::targetProblem($save, 'saveTo()')) {
+        if ($save !== null && $problem = self::targetProblem($save, 'saveTo()', self::service($zip))) {
             $problems[] = $problem;
         }
 
@@ -63,7 +63,7 @@ class ListBuilder
             }
         }
 
-        if (self::service()) {
+        if (self::service($zip)) {
             foreach ($files as $entry) {
                 if (isset($entry['path'])) {
                     $problems[] = "{$entry['name']} is a local file, which the service driver can't read; store it on S3 or another URL source";
@@ -117,10 +117,13 @@ class ListBuilder
     }
 
     /**
-     * Why the server can't write this cache() or saveTo() output, or null.
+     * Why the server can't write this cache() or saveTo() output, or null. $service is whether it
+     * runs on another box; null goes by the configured driver.
      */
-    public static function targetProblem(mixed $output, string $method): ?string
+    public static function targetProblem(mixed $output, string $method, ?bool $service = null): ?string
     {
+        $service ??= config('zipstream.handoff.driver') === 'service';
+
         if (!$output instanceof FileContract) {
             return "{$method} to a stream can't be handed off; pass a file path or disk";
         }
@@ -139,7 +142,7 @@ class ListBuilder
             return "{$method} to {$output->getSource()} needs S3 credentials to presign the upload";
         }
 
-        if (self::service() && isset($output->toHandoffTarget()['path'])) {
+        if ($service && isset($output->toHandoffTarget()['path'])) {
             return "{$method} to {$output->getSource()} is a local file, which the service driver can't write; use an S3 disk";
         }
 
@@ -147,11 +150,11 @@ class ListBuilder
     }
 
     /**
-     * The service driver's server runs on another box, so it can't reach this one's files.
+     * Whether the server runs on another box, so it can't reach this one's files. A named server always does.
      */
-    protected static function service(): bool
+    protected static function service(Builder $zip): bool
     {
-        return config('zipstream.handoff.driver') === 'service';
+        return $zip->getHandoffServer() !== null || config('zipstream.handoff.driver') === 'service';
     }
 
     /**
@@ -211,7 +214,7 @@ class ListBuilder
 
         // Sizes in the list spare a service, such as a Cloudflare Worker, a lookup per file.
         // A local server looks sizes up cheaply, so it doesn't need them.
-        if (config('zipstream.handoff.driver') === 'service') {
+        if (self::service($zip)) {
             (new S3Sizes())->fill($files);
         }
 

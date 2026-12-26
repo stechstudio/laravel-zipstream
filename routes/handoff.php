@@ -1,5 +1,6 @@
 <?php
 
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Routing\Middleware\ValidateSignature;
 use STS\ZipStream\Facades\Zip;
@@ -12,6 +13,6 @@ Route::post('_zipstream-callback', HandoffCallbackController::class)
     ->name('zipstream.handoff.callback');
 
 // Used by `php artisan zipstream:handoff-check` to test the whole path through nginx.
-Route::get('_zipstream-check', fn () => Zip::create('handoff-check.zip')->addRaw('ok', 'check.txt')->handoff())
+Route::get('_zipstream-check', fn (Request $request) => Zip::create('handoff-check.zip')->addRaw('ok', 'check.txt')->handoff($request->query('server')))
     ->middleware(ValidateSignature::class)
     ->name('zipstream.handoff.check');

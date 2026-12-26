@@ -70,5 +70,10 @@ return [
             // A second service for zips the first refuses for its limits, such as a Go service behind a Cloudflare Worker. Same key and secret.
             'fallback_url' => env('ZIPSTREAM_HANDOFF_FALLBACK_URL'),
         ],
+        // More hand-off services, such as one in each region you store files in. Pick one with ->handoff('eu-west-1').
+        // A server without its own key or secret uses the ones above. PHP builds the zips of one without a url.
+        'servers'       => [
+            // 'eu-west-1' => ['url' => env('ZIPS_EU_URL'), 'key' => env('ZIPS_EU_KEY'), 'secret' => env('ZIPS_EU_SECRET')],
+        ],
     ],
 ];

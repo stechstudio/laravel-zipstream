@@ -29,8 +29,8 @@ class ServiceDriver implements HandoffDriver
      */
     protected const MISCONFIGURED = [6, 35, 51, 58, 60, 77, 83, 90, 91];
 
-    /** $baseUrl is the service's address; null means ZIPSTREAM_HANDOFF_URL. */
-    public function __construct(protected ClientInterface $http, protected ?string $baseUrl = null)
+    /** $baseUrl is the service's address; null means ZIPSTREAM_HANDOFF_URL. $name is a named server's. */
+    public function __construct(protected ClientInterface $http, protected ?string $baseUrl = null, protected ?string $name = null)
     {
     }
 
@@ -58,8 +58,8 @@ class ServiceDriver implements HandoffDriver
         } catch (GuzzleException $e) {
             $failure = $this->classify($e);
 
-            // A big save can time out on a healthy service, so only a DNS or TLS failure pauses it.
-            if (!$saving || $failure instanceof HandoffUnavailableException) {
+            // A big save can time out on a healthy service, so only one that never got the list pauses it.
+            if (!$saving || $failure instanceof HandoffUnavailableException || $this->neverSent($failure)) {
                 $this->pause($failure);
             }
 
@@ -68,7 +68,7 @@ class ServiceDriver implements HandoffDriver
 
         // Following a redirect would replay the signed list, or turn the POST into a GET.
         if ($this->redirected($response)) {
-            throw new HandoffRefusedException($response->getStatusCode(), null, "the service URL redirected to {$response->getHeaderLine('Location')}; set ZIPSTREAM_HANDOFF_URL to it");
+            throw new HandoffRefusedException($response->getStatusCode(), null, "the service URL redirected to {$response->getHeaderLine('Location')}; set ".($this->baseUrl === null ? 'ZIPSTREAM_HANDOFF_URL' : 'its URL in your config').' to that');
         }
 
         if ($this->fromProxy($response)) {
@@ -104,9 +104,22 @@ class ServiceDriver implements HandoffDriver
             throw new HandoffUnavailableException("The hand-off service at {$this->url()} answered {$status}{$where}, not a zipstream server's health reply.");
         }
 
-        Cache::forget($this->pauseKey());
+        // One that doesn't speak this package's protocol can't take zips yet.
+        if (in_array(ListBuilder::VERSION, $health['versions'], true)) {
+            Cache::forget($this->pauseKey());
+        }
 
         return $health;
+    }
+
+    /**
+     * Whether the connection failed before any of the list was sent. Guzzle 7 also raises a
+     * ConnectException for a timeout or dropped connection after sending.
+     */
+    protected function neverSent(\Throwable $e): bool
+    {
+        return $e instanceof ConnectException
+            && (!method_exists($e, 'getHandlerContext') || ($e->getHandlerContext()['size_upload'] ?? 0) == 0);
     }
 
     /**
@@ -117,7 +130,7 @@ class ServiceDriver implements HandoffDriver
     {
         if (Cache::add($this->pauseKey(), true, $this->retryAfter())) {
             // A listener that can't send its alert mustn't cost the visitor their download.
-            rescue(fn () => event(new HandoffPaused($this->url(), $this->retryAfter(), $failure->getMessage())));
+            rescue(fn () => event(new HandoffPaused($this->url(), $this->retryAfter(), $failure->getMessage(), $this->name)));
         }
     }
 
