@@ -172,6 +172,25 @@ class RealServiceTest extends TestCase
         return $path;
     }
 
+    public function test_a_named_server_with_its_own_key_and_secret()
+    {
+        config([
+            'zipstream.handoff.driver' => 'local',
+            'zipstream.handoff.service.url' => null,
+            'zipstream.handoff.key' => 'main',
+            'zipstream.handoff.secret' => 'main-secret',
+            'zipstream.handoff.servers' => ['eu' => ['url' => self::$url, 'key' => 'test', 'secret' => 'test-secret']],
+        ]);
+
+        $response = (new Builder())->setName('photos.zip')->addRaw('hello', 'a.txt')->handoff('eu')->response();
+        $path = self::$dir.'/named.zip';
+        (new Client())->get($response->headers->get('Location'), ['sink' => $path]);
+
+        $zip = new \ZipArchive();
+        $this->assertTrue($zip->open($path));
+        $this->assertSame('hello', $zip->getFromName('a.txt'));
+    }
+
     protected function sign(Builder $zip): array
     {
         $body = json_encode(ListBuilder::build($zip, 'test', 'http://127.0.0.1:9/cb'), JSON_UNESCAPED_SLASHES);

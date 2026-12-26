@@ -11,16 +11,17 @@ class VerifyHandoffSignature
 {
     public function handle(Request $request, Closure $next)
     {
-        $secret = Handoff::secret();
-        $verified = Signature::verify(
-            $secret,
-            $request->header(Signature::TIMESTAMP_HEADER),
-            $request->header(Signature::SIGNATURE_HEADER),
-            $request->getContent()
-        );
+        foreach (Handoff::secrets() as $secret) {
+            if (Signature::verify(
+                $secret,
+                $request->header(Signature::TIMESTAMP_HEADER),
+                $request->header(Signature::SIGNATURE_HEADER),
+                $request->getContent()
+            )) {
+                return $next($request);
+            }
+        }
 
-        abort_unless($verified && $secret !== '', 401);
-
-        return $next($request);
+        abort(401);
     }
 }

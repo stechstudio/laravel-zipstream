@@ -551,6 +551,42 @@ Give the Go service the same app key and secret as the Worker. Every zip goes to
 
 Any other refusal (such as a bad signature), or a zip the Go service also can't accept, falls back to PHP. Running `php artisan zipstream:handoff-check` tests both services and confirms the Go service is reachable and accepts a list signed with your key and secret.
 
+### Use a server in each region
+
+If your app stores files in more than one region, run a zip server near each bucket and pick one for each zip.
+
+1. List the servers in `config/zipstream.php`. If you published this file from an earlier version, add `servers` under `handoff`:
+
+    ```php
+    'handoff' => [
+        // ...
+        'servers' => [
+            'us-east-1' => ['url' => env('ZIPS_US_URL'), 'key' => env('ZIPS_US_KEY'), 'secret' => env('ZIPS_US_SECRET')],
+            'eu-west-1' => ['url' => env('ZIPS_EU_URL'), 'key' => env('ZIPS_EU_KEY'), 'secret' => env('ZIPS_EU_SECRET')],
+        ],
+    ],
+    ```
+
+    Leave out `key` or `secret` to use `ZIPSTREAM_HANDOFF_KEY` or `ZIPSTREAM_HANDOFF_SECRET`.
+
+2. Pass the server's name to `handoff()`:
+
+    ```php
+    return Zip::create('photos.zip', $files)->handoff($bucket->region);
+    ```
+
+3. Check each server:
+
+    ```bash
+    php artisan zipstream:handoff-check --server=eu-west-1
+    ```
+
+- A named server can be a Go service or a Worker, and it works whatever `ZIPSTREAM_HANDOFF_DRIVER` is set to. `ZIPSTREAM_HANDOFF_ENABLED` turns them all on or off.
+- `handoff()` or `handoff(null)` uses the main server from `.env`.
+- PHP builds the zip if the server is listed with an empty `url`, so you can set up one region at a time. A name that isn't listed throws a `HandoffNotConfiguredException`.
+- If one server is down, only its zips go to PHP. `ZIPSTREAM_HANDOFF_FALLBACK_URL` backs up the main server, not these.
+- S3 links are signed for the region of the disk or S3 client you add each file with, so give each bucket its own.
+
 ### Read S3 files through CloudFront
 
 AWS charges for S3 traffic that leaves its network, and that includes every file a Cloudflare Worker reads from S3. Traffic from S3 to CloudFront is free, and CloudFront's own rates and plans can cost far less. You can have the builder read your files through CloudFront instead, without changing any of your zip code.

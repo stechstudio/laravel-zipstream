@@ -45,6 +45,8 @@ class Builder implements Responsable
 
     protected bool $handoff = false;
 
+    protected ?string $handoffServer = null;
+
     public function __construct(array $files = [])
     {
         $this->queue = new Queue();
@@ -228,9 +230,14 @@ class Builder implements Responsable
         return $this;
     }
 
-    public function handoff(): self
+    /**
+     * Have the hand-off server build the zip. $server names one from zipstream.handoff.servers,
+     * such as the one nearest the files; null means the main one.
+     */
+    public function handoff(?string $server = null): self
     {
         $this->handoff = true;
+        $this->handoffServer = $server;
 
         return $this;
     }
@@ -238,6 +245,11 @@ class Builder implements Responsable
     public function isHandedOff(): bool
     {
         return $this->handoff;
+    }
+
+    public function getHandoffServer(): ?string
+    {
+        return $this->handoffServer;
     }
 
     public function getFiles(): Collection

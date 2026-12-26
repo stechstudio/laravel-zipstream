@@ -29,7 +29,7 @@ class ServiceDriver implements HandoffDriver
      */
     protected const MISCONFIGURED = [6, 35, 51, 58, 60, 77, 83, 90, 91];
 
-    /** $baseUrl is the service's address; null means ZIPSTREAM_HANDOFF_URL. */
+    /** $baseUrl is the service's address, such as a named server's; null means ZIPSTREAM_HANDOFF_URL. */
     public function __construct(protected ClientInterface $http, protected ?string $baseUrl = null)
     {
     }
@@ -68,7 +68,7 @@ class ServiceDriver implements HandoffDriver
 
         // Following a redirect would replay the signed list, or turn the POST into a GET.
         if ($this->redirected($response)) {
-            throw new HandoffRefusedException($response->getStatusCode(), null, "the service URL redirected to {$response->getHeaderLine('Location')}; set ZIPSTREAM_HANDOFF_URL to it");
+            throw new HandoffRefusedException($response->getStatusCode(), null, "the service URL redirected to {$response->getHeaderLine('Location')}; set ".($this->baseUrl === null ? 'ZIPSTREAM_HANDOFF_URL' : 'its URL in your config').' to that');
         }
 
         if ($this->fromProxy($response)) {

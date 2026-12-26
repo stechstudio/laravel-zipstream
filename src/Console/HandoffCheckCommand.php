@@ -6,19 +6,60 @@ use GuzzleHttp\Exception\GuzzleException;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\URL;
 use STS\ZipStream\Contracts\HandoffDriver;
+use STS\ZipStream\Exceptions\HandoffNotConfiguredException;
 use STS\ZipStream\Exceptions\HandoffRefusedException;
 use STS\ZipStream\Exceptions\HandoffUnavailableException;
 use STS\ZipStream\Handoff\Handoff;
+use STS\ZipStream\Handoff\NamedServer;
 use STS\ZipStream\Handoff\Server;
 use STS\ZipStream\Handoff\Signature;
 
 class HandoffCheckCommand extends Command
 {
-    protected $signature = 'zipstream:handoff-check';
+    protected $signature = 'zipstream:handoff-check
+        {--server= : Check this server from zipstream.handoff.servers, instead of the main one}';
 
     protected $description = 'Check that zip downloads reach the hand-off server, end to end';
 
     public function handle(Server $server): int
+    {
+        if ($name = $this->option('server')) {
+            return $this->checkNamed($server, $name);
+        }
+
+        $result = $this->checkMain($server);
+
+        if ($names = array_keys(NamedServer::all())) {
+            $this->line('  This checked the main server. Check each of the others with --server: '.implode(', ', $names).'.');
+        }
+
+        return $result;
+    }
+
+    protected function checkNamed(Server $server, string $name): int
+    {
+        if (!config('zipstream.handoff.enabled')) {
+            return $this->failed('Config: hand-off is disabled. Set ZIPSTREAM_HANDOFF_ENABLED=true.');
+        }
+
+        try {
+            $named = NamedServer::find($name);
+        } catch (HandoffNotConfiguredException $e) {
+            return $this->failed("Config: {$e->getMessage()}");
+        }
+
+        if ($named->url === '') {
+            return $this->failed("Config: the [{$name}] server has no url, so PHP builds its zips.");
+        }
+
+        if ($problem = $named->problem()) {
+            return $this->failed("Config: the [{$name}] server isn't set up.", [$problem]);
+        }
+
+        return $this->checkService($server, $named->driver(), $named->url, $named->key, $name);
+    }
+
+    protected function checkMain(Server $server): int
     {
         $service = config('zipstream.handoff.driver') === 'service';
 
@@ -31,7 +72,21 @@ class HandoffCheckCommand extends Command
         }
 
         if ($service) {
-            return $this->checkService($server);
+            if ($problem = Handoff::serviceConfigProblem()) {
+                return $this->failed('Config: the service driver isn\'t set up.', [
+                    $problem,
+                    'ZIPSTREAM_HANDOFF_SECRET is this app\'s secret in the service\'s config.json.',
+                ]);
+            }
+
+            $result = $this->checkService(
+                $server,
+                app(HandoffDriver::class),
+                rtrim((string) config('zipstream.handoff.service.url'), '/'),
+                (string) config('zipstream.handoff.key'),
+            );
+
+            return $result === self::SUCCESS ? $this->checkFallback() : $result;
         }
 
         if (Handoff::secret() === '') {
@@ -96,23 +151,14 @@ class HandoffCheckCommand extends Command
     }
 
     /**
-     * The service driver: the service answers, the app redirects to it, and the service sends the zip.
+     * A service: it answers, the app redirects to it, and it sends the zip. $name is a named server's.
      */
-    protected function checkService(Server $server): int
+    protected function checkService(Server $server, HandoffDriver $driver, string $url, string $key, ?string $name = null): int
     {
-        $url = rtrim((string) config('zipstream.handoff.service.url'), '/');
-
-        if ($problem = Handoff::serviceConfigProblem()) {
-            return $this->failed('Config: the service driver isn\'t set up.', [
-                $problem,
-                'ZIPSTREAM_HANDOFF_SECRET is this app\'s secret in the service\'s config.json.',
-            ]);
-        }
-
-        $this->components->info("Config: enabled, service driver at {$url}, key [".config('zipstream.handoff.key').'].');
+        $this->components->info("Config: enabled, service driver at {$url}, key [{$key}].");
 
         try {
-            $health = app(HandoffDriver::class)->health();
+            $health = $driver->health();
         } catch (GuzzleException|HandoffUnavailableException $e) {
             return $this->failed("Server: can't reach {$url}.", [
                 $e->getMessage(),
@@ -136,7 +182,7 @@ class HandoffCheckCommand extends Command
             $this->line('  Upgrade the service to it when you can.');
         }
 
-        $check = URL::temporarySignedRoute('zipstream.handoff.check', now()->addMinute());
+        $check = URL::temporarySignedRoute('zipstream.handoff.check', now()->addMinute(), array_filter(['server' => $name]));
         $http = app('zipstream.handoff.http');
 
         try {
@@ -183,7 +229,7 @@ class HandoffCheckCommand extends Command
 
         $this->components->info('Download: the app redirected to the service, and the service sent the zip.');
 
-        return $this->checkFallback();
+        return self::SUCCESS;
     }
 
     /**
